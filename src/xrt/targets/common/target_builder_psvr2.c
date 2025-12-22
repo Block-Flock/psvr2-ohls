@@ -26,6 +26,10 @@
 #include "pssense/pssense_interface.h"
 #endif
 
+#ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+#include "steamvr_lh/steamvr_lh_interface.h"
+#endif
+
 /*
  *
  * Internal structures
@@ -52,6 +56,7 @@ psvr2_builder(struct xrt_builder *xb)
  */
 
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
+DEBUG_GET_ONCE_BOOL_OPTION(steamvr_enable, "STEAMVR_LH_ENABLE", false)
 
 #define PSVR2_ERROR(p, ...) U_LOG_IFL_E(p->log_level, __VA_ARGS__)
 #define PSVR2_DEBUG(p, ...) U_LOG_IFL_D(p->log_level, __VA_ARGS__)
@@ -59,6 +64,9 @@ DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 static const char *driver_list[] = {
     "psvr2",
     "pssense",
+#ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+    "steamvr_lh",
+#endif
 };
 
 
@@ -126,6 +134,8 @@ psvr2_open_system_impl(struct xrt_builder *xb,
                        struct xrt_frame_context *xfctx,
                        struct t_builder_roles_helper *tbrh)
 {
+	struct psvr2_builder *pb = psvr2_builder(xb);
+
 	struct xrt_prober_device **xpdevs = NULL;
 	size_t xpdev_count = 0;
 	xrt_result_t xret = XRT_SUCCESS;
@@ -143,7 +153,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	if (head_xpdev != NULL) {
 		head_xdev = psvr2_hmd_create(head_xpdev);
 		if (head_xdev == NULL) {
-			PSVR2_ERROR(psvr2_builder(xb), "PSVR2 HMD device creation failed");
+			PSVR2_ERROR(pb, "PSVR2 HMD device creation failed");
 			goto unlock_and_fail;
 		}
 
@@ -161,7 +171,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	if (left_xpdev != NULL) {
 		left_xdev = pssense_create(xp, left_xpdev, xfctx, NULL);
 		if (left_xdev == NULL) {
-			PSVR2_ERROR(psvr2_builder(xb), "PS Sense left controller device creation failed");
+			PSVR2_ERROR(pb, "PS Sense left controller device creation failed");
 		} else {
 			xsysd->static_xdevs[xsysd->static_xdev_count++] = left_xdev;
 		}
@@ -173,7 +183,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	if (right_xpdev != NULL) {
 		right_xdev = pssense_create(xp, right_xpdev, xfctx, NULL);
 		if (right_xdev == NULL) {
-			PSVR2_ERROR(psvr2_builder(xb), "PS Sense right controller device creation failed");
+			PSVR2_ERROR(pb, "PS Sense right controller device creation failed");
 		} else {
 			xsysd->static_xdevs[xsysd->static_xdev_count++] = right_xdev;
 		}
@@ -181,6 +191,41 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 
 	tbrh->left = left_xdev;
 	tbrh->right = right_xdev;
+#endif
+
+#ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+	if (debug_get_bool_option_steamvr_enable()) {
+		PSVR2_DEBUG(pb, "STEAMVR_LH_ENABLE=true, attempting to create lighthouse devices");
+		struct xrt_system_devices *lighthouse_xsysd = NULL;
+		xrt_result_t lighthouse_result = steamvr_lh_create_devices(xp, &lighthouse_xsysd);
+
+		if (lighthouse_result == XRT_SUCCESS && lighthouse_xsysd != NULL) {
+			PSVR2_DEBUG(pb, "Found %zu lighthouse devices", lighthouse_xsysd->xdev_count);
+			for (uint32_t i = 0;
+			     i < lighthouse_xsysd->xdev_count && xsysd->xdev_count < XRT_SYSTEM_MAX_DEVICES; i++) {
+				if (lighthouse_xsysd->xdevs[i] != NULL) {
+					if (lighthouse_xsysd->xdevs[i]->device_type ==
+					        XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER &&
+					    ubrh->left == NULL) {
+						ubrh->left = lighthouse_xsysd->xdevs[i];
+					} else if (lighthouse_xsysd->xdevs[i]->device_type ==
+					               XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER &&
+					           ubrh->right == NULL) {
+						ubrh->right = lighthouse_xsysd->xdevs[i];
+					}
+
+					xsysd->xdevs[xsysd->xdev_count] = lighthouse_xsysd->xdevs[i];
+					lighthouse_xsysd->xdevs[i] = NULL;
+					xsysd->xdev_count++;
+				}
+			}
+			free(lighthouse_xsysd);
+		} else {
+			PSVR2_DEBUG(pb, "Failed to create lighthouse devices (result=%d)", lighthouse_result);
+		}
+	} else {
+		PSVR2_DEBUG(pb, "STEAMVR_LH_ENABLE not set, skipping lighthouse devices");
+	}
 #endif
 
 	xret = xrt_prober_unlock_list(xp, &xpdevs);
