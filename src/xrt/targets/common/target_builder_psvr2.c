@@ -208,10 +208,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 					        XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER &&
 					    ubrh->left == NULL) {
 						ubrh->left = lighthouse_xsysd->xdevs[i];
+						ubrh->hand_tracking.conforming.left = lighthouse_xsysd->xdevs[i];
 					} else if (lighthouse_xsysd->xdevs[i]->device_type ==
 					               XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER &&
 					           ubrh->right == NULL) {
 						ubrh->right = lighthouse_xsysd->xdevs[i];
+						ubrh->hand_tracking.conforming.right = lighthouse_xsysd->xdevs[i];
 					}
 
 					xsysd->xdevs[xsysd->xdev_count] = lighthouse_xsysd->xdevs[i];
