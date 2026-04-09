@@ -200,43 +200,48 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		xrt_result_t lighthouse_result = steamvr_lh_create_devices(xp, &lighthouse_xsysd);
 
 		if (lighthouse_result == XRT_SUCCESS && lighthouse_xsysd != NULL) {
-			PSVR2_DEBUG(pb, "Found %zu lighthouse devices", lighthouse_xsysd->xdev_count);
-			for (uint32_t i = 0;
-			     i < lighthouse_xsysd->xdev_count && xsysd->xdev_count < XRT_SYSTEM_MAX_DEVICES; i++) {
-				if (lighthouse_xsysd->xdevs[i]->device_type == XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
-				    ubrh->left == NULL) {
-					ubrh->left = lighthouse_xsysd->xdevs[i];
-					ubrh->hand_tracking.conforming.left = lighthouse_xsysd->xdevs[i];
-				} else if (lighthouse_xsysd->xdevs[i]->device_type ==
+			PSVR2_DEBUG(pb, "Found %zu lighthouse devices", lighthouse_xsysd->static_xdev_count);
+			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
+			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
+			     i++) {
+				if (lighthouse_xsysd->static_xdevs[i]->device_type ==
+				        XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
+				    tbrh->left == NULL) {
+					tbrh->left = lighthouse_xsysd->static_xdevs[i];
+					tbrh->hand_tracking.conforming.left = lighthouse_xsysd->static_xdevs[i];
+				} else if (lighthouse_xsysd->static_xdevs[i]->device_type ==
 				               XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
-				           ubrh->right == NULL) {
-					ubrh->right = lighthouse_xsysd->xdevs[i];
-					ubrh->hand_tracking.conforming.right = lighthouse_xsysd->xdevs[i];
+				           tbrh->right == NULL) {
+					tbrh->right = lighthouse_xsysd->static_xdevs[i];
+					tbrh->hand_tracking.conforming.right = lighthouse_xsysd->static_xdevs[i];
 				}
 			}
 
-			for (uint32_t i = 0;
-			     i < lighthouse_xsysd->xdev_count && xsysd->xdev_count < XRT_SYSTEM_MAX_DEVICES; i++) {
-				if (lighthouse_xsysd->xdevs[i] != NULL) {
-					if (lighthouse_xsysd->xdevs[i]->device_type ==
+			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
+			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
+			     i++) {
+				if (lighthouse_xsysd->static_xdevs[i] != NULL) {
+					if (lighthouse_xsysd->static_xdevs[i]->device_type ==
 					        XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER &&
-					    ubrh->left == NULL) {
-						ubrh->left = lighthouse_xsysd->xdevs[i];
-						ubrh->hand_tracking.conforming.left = lighthouse_xsysd->xdevs[i];
-					} else if (lighthouse_xsysd->xdevs[i]->device_type ==
+					    tbrh->left == NULL) {
+						tbrh->left = lighthouse_xsysd->static_xdevs[i];
+						tbrh->hand_tracking.conforming.left = lighthouse_xsysd->static_xdevs[i];
+					} else if (lighthouse_xsysd->static_xdevs[i]->device_type ==
 					               XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER &&
-					           ubrh->right == NULL) {
-						ubrh->right = lighthouse_xsysd->xdevs[i];
-						ubrh->hand_tracking.conforming.right = lighthouse_xsysd->xdevs[i];
+					           tbrh->right == NULL) {
+						tbrh->right = lighthouse_xsysd->static_xdevs[i];
+						tbrh->hand_tracking.conforming.right =
+						    lighthouse_xsysd->static_xdevs[i];
 					}
 				}
 			}
 
-			for (uint32_t i = 0;
-			     i < lighthouse_xsysd->xdev_count && xsysd->xdev_count < XRT_SYSTEM_MAX_DEVICES; i++) {
-				xsysd->xdevs[xsysd->xdev_count] = lighthouse_xsysd->xdevs[i];
-				lighthouse_xsysd->xdevs[i] = NULL;
-				xsysd->xdev_count++;
+			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
+			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
+			     i++) {
+				xsysd->static_xdevs[xsysd->static_xdev_count] = lighthouse_xsysd->static_xdevs[i];
+				lighthouse_xsysd->static_xdevs[i] = NULL;
+				xsysd->static_xdev_count++;
 			}
 
 			free(lighthouse_xsysd);
