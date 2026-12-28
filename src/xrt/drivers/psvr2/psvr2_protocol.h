@@ -40,7 +40,15 @@
 #define USB_GAZE_XFER_SIZE 32768
 #define USB_CAM_MODE10_XFER_SIZE 1040640
 #define USB_CAM_MODE1_XFER_SIZE 819456
+#define PSVR2_CAMERA_HEADER_SIZE 256
+#define PSVR2_CAMERA_BC4_STORED_EYE_WIDTH 1024
+#define PSVR2_CAMERA_BC4_ACTIVE_EYE_WIDTH 1016
+#define PSVR2_CAMERA_BC4_EYE_HEIGHT 1016
 #define USB_LD_XFER_SIZE 36944
+
+/* Sets the gain and exposure of the LED detector. */
+#define PSVR2_REPORT_ID_SET_LD_GAIN_EXPOSURE 0x14
+
 #define USB_RP_XFER_SIZE 821120
 #define USB_VD_XFER_SIZE 32768
 
@@ -57,6 +65,9 @@ enum psvr2_report_id
 	PSVR2_REPORT_ID_SET_GAZE_STREAM = 0xC,
 	PSVR2_REPORT_ID_SET_GAZE_USER_CALIBRATION = 0xD,
 	PSVR2_REPORT_ID_SET_BRIGHTNESS = 0x12,
+	// Found in Sony's PC driver, confirmed on a headset.
+	PSVR2_REPORT_ID_SET_SEE_THROUGH = 0x17,
+	PSVR2_REPORT_ID_GET_SEE_THROUGH = 0x97,
 };
 
 enum psvr2_gaze_stream_subcommand
@@ -104,8 +115,8 @@ enum psvr2_camera_mode
 	PSVR2_CAMERA_MODE_14 = 0xe,
 	// mode 0xc + mode 5
 	PSVR2_CAMERA_MODE_15 = 0xf,
-	// 1024x1024x2 BC4 compressed images (really 1000x1000, with 24 padding pixels you can ignore on the
-	// right/bottom)
+	// Two 1024x1016 BC4 planes. The active image in each eye is 1016x1016,
+	// with 8 padded columns on the right.
 	PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 = 0x10,
 };
 
@@ -120,6 +131,13 @@ struct imu_usb_record
 	__le16 dp_line_cnt;
 	__le16 imu_ts_us;
 	__le16 status;
+};
+
+struct camera_usb_record_header
+{
+	uint8_t magic[8];
+	__le32 vts_us;
+	__le32 frame_sequence;
 };
 
 struct status_record_hdr

@@ -143,6 +143,14 @@ target_include_directories(
 	xrt-external-renderdoc SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/renderdoc_api
 	)
 
+# QuestLHSync solver
+if(XRT_BUILD_DRIVER_PSVR2)
+	add_library(xrt-external-questlhsync STATIC questlhsync/sync.cpp)
+	target_include_directories(
+		xrt-external-questlhsync SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/questlhsync
+		)
+endif()
+
 # imgui
 if(XRT_HAVE_OPENGL)
 	add_subdirectory(imgui)

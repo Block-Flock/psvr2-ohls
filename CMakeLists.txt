@@ -444,6 +444,21 @@ option(XRT_FEATURE_OPENXR_LAYER_FB_IMAGE_LAYOUT "Enable XR_FB_composition_layer_
 option(XRT_FEATURE_OPENXR_LAYER_FB_SETTINGS "Enable XR_FB_composition_layer_settings" OFF)
 option(XRT_FEATURE_OPENXR_LAYER_FB_DEPTH_TEST "Enable XR_FB_composition_layer_depth_test" OFF)
 option(XRT_FEATURE_OPENXR_LAYER_FB_PASSTHROUGH "Enable XR_FB_passthrough" OFF)
+option(
+	XRT_BUILD_PSVR2_PASSTHROUGH_LAYER
+	"Build and install the bundled PSVR2 passthrough OpenXR API layer"
+	ON
+	)
+option(
+	XRT_INSTALL_PSVR2_PASSTHROUGH_USER_MANIFEST
+	"Install the PSVR2 passthrough layer manifest in the current user's OpenXR search path"
+	ON
+	)
+option(
+	XRT_INSTALL_PSVR2_PASSTHROUGH_IMPLICIT_MANIFEST
+	"Install the PSVR2 passthrough layer as an implicit OpenXR API layer for Envision/WayVR"
+	ON
+	)
 
 # Defaults for OpenXR spaces
 option(XRT_FEATURE_OPENXR_SPACE_LOCAL_FLOOR "Enable XR_EXT_local_floor" ON)
@@ -771,4 +786,85 @@ if(XRT_MODULE_COMPOSITOR_MAIN AND NOT XRT_SILENCE_CMAKE_LAYER_ERRORS)
 				    "(set XRT_SILENCE_CMAKE_LAYER_ERRORS to silence)"
 			)
 	endif()
+endif()
+
+# Build and install the PSVR2 passthrough OpenXR API layer from the vendored source.
+if(XRT_BUILD_PSVR2_PASSTHROUGH_LAYER)
+	set(PSVR2_PASSTHROUGH_SOURCE_DIR "${CMAKE_SOURCE_DIR}/src/xrt/passthrough")
+	if(NOT EXISTS "${PSVR2_PASSTHROUGH_SOURCE_DIR}/Cargo.toml")
+		message(FATAL_ERROR "Bundled PSVR2 passthrough layer source is missing")
+	endif()
+
+	find_program(CARGO cargo REQUIRED)
+	set(PSVR2_PASSTHROUGH_TARGET_DIR "${CMAKE_BINARY_DIR}/psvr2-passthrough-target")
+	set(
+		PSVR2_PASSTHROUGH_LIBRARY
+		"${PSVR2_PASSTHROUGH_TARGET_DIR}/release/libxr_passthrough_layer.so"
+		)
+	file(
+		GLOB_RECURSE
+		PSVR2_PASSTHROUGH_SOURCES
+		CONFIGURE_DEPENDS
+		"${PSVR2_PASSTHROUGH_SOURCE_DIR}/*.rs"
+		"${PSVR2_PASSTHROUGH_SOURCE_DIR}/*.toml"
+		"${PSVR2_PASSTHROUGH_SOURCE_DIR}/Cargo.lock"
+		"${PSVR2_PASSTHROUGH_SOURCE_DIR}/shaders/*"
+		"${PSVR2_PASSTHROUGH_SOURCE_DIR}/splash.png"
+		)
+	add_custom_command(
+		OUTPUT "${PSVR2_PASSTHROUGH_LIBRARY}"
+		COMMAND
+			"${CMAKE_COMMAND}" -E env
+			"CARGO_TARGET_DIR=${PSVR2_PASSTHROUGH_TARGET_DIR}"
+			"${CARGO}" build --release --locked --lib
+		DEPENDS ${PSVR2_PASSTHROUGH_SOURCES}
+		WORKING_DIRECTORY "${PSVR2_PASSTHROUGH_SOURCE_DIR}"
+		COMMENT "Building bundled PSVR2 passthrough OpenXR API layer"
+		VERBATIM
+		)
+	add_custom_target(psvr2-passthrough-layer ALL DEPENDS "${PSVR2_PASSTHROUGH_LIBRARY}")
+
+	set(PSVR2_PASSTHROUGH_INSTALL_LIBDIR "${CMAKE_INSTALL_LIBDIR}/xr_passthrough_layer")
+	set(
+		PSVR2_PASSTHROUGH_INSTALLED_LIBRARY
+		"${CMAKE_INSTALL_FULL_LIBDIR}/xr_passthrough_layer/liblayer.so"
+		)
+	configure_file(
+		"${CMAKE_SOURCE_DIR}/cmake/psvr2_passthrough_layer.json.in"
+		"${CMAKE_BINARY_DIR}/XR_APILAYER_YX_passthrough.json"
+		@ONLY
+		)
+	configure_file(
+		"${CMAKE_SOURCE_DIR}/cmake/psvr2_passthrough_layer_implicit.json.in"
+		"${CMAKE_BINARY_DIR}/XR_APILAYER_YX_passthrough_implicit.json"
+		@ONLY
+		)
+	install(
+		FILES "${PSVR2_PASSTHROUGH_LIBRARY}"
+		DESTINATION "${PSVR2_PASSTHROUGH_INSTALL_LIBDIR}"
+		RENAME liblayer.so
+		)
+	install(
+		FILES "${CMAKE_BINARY_DIR}/XR_APILAYER_YX_passthrough.json"
+		DESTINATION "${CMAKE_INSTALL_DATADIR}/openxr/1/api_layers/explicit.d"
+		)
+	if(XRT_INSTALL_PSVR2_PASSTHROUGH_USER_MANIFEST)
+		install(
+			FILES "${CMAKE_BINARY_DIR}/XR_APILAYER_YX_passthrough.json"
+			DESTINATION "$ENV{HOME}/.local/share/openxr/1/api_layers/explicit.d"
+			)
+	endif()
+	if(XRT_INSTALL_PSVR2_PASSTHROUGH_IMPLICIT_MANIFEST)
+		install(
+			FILES "${CMAKE_BINARY_DIR}/XR_APILAYER_YX_passthrough_implicit.json"
+			DESTINATION "$ENV{HOME}/.local/share/openxr/1/api_layers/implicit.d"
+			RENAME XR_APILAYER_YX_passthrough.json
+			)
+	endif()
+
+	message(STATUS "#####----- PSVR2 Passthrough Layer -----#####")
+	message(STATUS "#    PASSTHROUGH_LAYER:         ON")
+	message(STATUS "#    CARGO:                     ${CARGO}")
+	message(STATUS "#    LIBRARY:                   ${PSVR2_PASSTHROUGH_INSTALLED_LIBRARY}")
+	message(STATUS "#####----- PSVR2 Passthrough Layer -----#####")
 endif()

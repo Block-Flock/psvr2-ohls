@@ -13,6 +13,8 @@
 
 #pragma once
 
+struct psvr2_lighthouse_sync;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,6 +37,16 @@ extern "C" {
  */
 struct xrt_device *
 psvr2_hmd_create(struct xrt_prober_device *xpdev);
+
+/*!
+ * Get what keeps lighthouse devices aligned to the HMD's tracking space, see psvr2_lighthouse_sync.h.
+ *
+ * @return NULL if it is not enabled. Valid as long as the HMD is, reference it to keep it for longer.
+ *
+ * @ingroup drv_psvr2
+ */
+struct psvr2_lighthouse_sync *
+psvr2_hmd_get_lighthouse_sync(struct xrt_device *xdev);
 
 /*!
  * Probing function for PlayStation VR2 devices.

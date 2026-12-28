@@ -15,6 +15,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <string>
 
 #include "openvr_driver.h"
 
@@ -27,6 +28,8 @@
 #include "paths.hpp"
 
 #include "xrt/xrt_tracking.h"
+
+#include "../steamvr_lh_interface.h"
 
 struct xrt_input;
 class Device;
@@ -90,6 +93,30 @@ private:
 
 	bool
 	setup_controller(const char *serial, vr::ITrackedDeviceServerDriver *driver);
+
+	//! Only kept for the space aligner.
+	struct BaseStation
+	{
+		std::string serial;
+		vr::ITrackedDeviceServerDriver *driver;
+		std::string model;
+		std::string mode_label;
+	};
+	static constexpr uint32_t FIRST_BASE_STATION = 32;
+	static constexpr uint32_t MAX_BASE_STATIONS = 16;
+	//! Guards the base stations, the lighthouse driver uses them from its own threads.
+	std::mutex base_station_mut;
+	std::vector<BaseStation> base_stations;
+
+	bool
+	setup_base_station(const char *serial, vr::ITrackedDeviceServerDriver *driver);
+
+	void
+	base_station_pose_updated(uint32_t index, const vr::DriverPose_t &pose);
+
+	vr::ETrackedPropertyError
+	base_station_write_properties(uint32_t index, vr::PropertyWrite_t *batch, uint32_t count);
+
 	std::vector<vr::IServerTrackedDeviceProvider *> providers;
 
 	inline vr::VRInputComponentHandle_t
@@ -107,6 +134,9 @@ public:
 	class HmdDevice *hmd{nullptr};
 	class ControllerDevice *controller[16]{nullptr};
 	const u_logging_level log_level;
+
+	//! All zero if there is none.
+	struct steamvr_lh_space_aligner aligner = {};
 
 	~Context();
 

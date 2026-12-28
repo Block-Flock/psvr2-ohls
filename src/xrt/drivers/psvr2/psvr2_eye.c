@@ -8,6 +8,7 @@
  * @ingroup drv_psvr2
  */
 
+#include "math/m_api.h"
 #include "math/m_space.h"
 
 #include "util/u_trace_marker.h"
@@ -15,7 +16,25 @@
 #include "util/u_linux.h"
 
 #include "psvr2.h"
+#include "psvr2_gaze_calibration.h"
 
+#include <math.h>
+#include <sys/stat.h>
+
+
+/*!
+ * The gaze pose's rotation from the headset's gaze direction (a unit vector, x right, y up after the flips): turns the
+ * view direction -Z onto it, with no roll. Pitch asin(y) about X, then yaw about Y, so the result is exactly the
+ * headset's direction (taking atan() of the vector's x and y, as before, shrank the angles: 19.1 deg came out 18.1).
+ */
+static void
+gaze_quat_from_dir(const struct xrt_vec3 *d, struct xrt_quat *out)
+{
+	const float y = d->y > 1.0f ? 1.0f : (d->y < -1.0f ? -1.0f : d->y);
+	const float h = 1.0f - d->x * d->x - y * y;
+	const float fwd = h > 0.0f ? sqrtf(h) : 0.0f;
+	math_quat_from_euler_angles(&(struct xrt_vec3){.x = asinf(y), .y = atan2f(-d->x, fwd)}, out);
+}
 
 static void
 process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
@@ -34,6 +53,7 @@ process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
 		return;
 	}
 
+	os_mutex_lock(&hmd->et_data.data_mutex);
 	hmd->et_data.processed_sample_packet = true;
 
 	uint32_t remote_sample_timestamp_us = __le32_to_cpu(gaze_state.packet_data.combined.timestamp);
@@ -48,8 +68,6 @@ process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
 	timepoint_ns timestamp_ns = hmd->et_data.last_remote_report_sample_time_ns +
 	                            ((int64_t)remote_sample_timestamp_delta_us * OS_NS_PER_USEC);
 	hmd->et_data.last_remote_report_sample_time_ns = timestamp_ns;
-
-	os_mutex_lock(&hmd->et_data.data_mutex);
 
 	for (int i = 0; i < 2; i++) {
 		struct pkt_eye_gaze *eye_gaze_data =
@@ -146,12 +164,10 @@ process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
 	hmd->et_data.unk_float_5 = __lef32_to_cpu(gaze_state.packet_data.unk_float_5);
 
 	// update the gaze direction
-	float look_x_dir = atanf(hmd->et_data.combined.filtered_gaze_direction.x);
-	float look_y_dir = atanf(hmd->et_data.combined.filtered_gaze_direction.y);
-
 	struct xrt_space_relation gaze_relation = {0};
-	math_quat_from_euler_angles(&(struct xrt_vec3){.x = look_y_dir, .y = -look_x_dir},
-	                            &gaze_relation.pose.orientation);
+	hmd->et_data.combined.calibrated_gaze_direction =
+	    psvr2_eye_calib_dir(&hmd->et_data.calib, hmd->et_data.combined.filtered_gaze_direction);
+	gaze_quat_from_dir(&hmd->et_data.combined.calibrated_gaze_direction, &gaze_relation.pose.orientation);
 	gaze_relation.pose.position = (struct xrt_vec3){0};
 
 	if (hmd->et_data.combined.gaze_direction_valid) {
@@ -186,7 +202,51 @@ gaze_xfer_cb(struct libusb_transfer *xfer)
 		PSVR2_TRACE(hmd, "bad gaze - %d bytes", xfer->actual_length);
 	}
 
-	libusb_submit_transfer(xfer);
+	psvr2_usb_resubmit(xfer);
+}
+
+/*!
+ * The person's calibration, if they made one (psvr2_eye_calib.h): read when its file appears, changes or goes, so a new
+ * one is in use a second later. Without it the headset's gaze is used as it is.
+ */
+static void
+eye_calib_check_file(struct psvr2_hmd *hmd)
+{
+	char path[1024];
+	struct stat st;
+	int64_t mtime_ns = 0, size = 0;
+	if (u_file_get_path_in_config_dir(PSVR2_EYE_CALIB_FILE, path, sizeof(path)) <= 0) {
+		return;
+	}
+	if (stat(path, &st) == 0) {
+		mtime_ns = (int64_t)st.st_mtim.tv_sec * U_TIME_1S_IN_NS + (int64_t)st.st_mtim.tv_nsec;
+		size = (int64_t)st.st_size;
+	}
+	if (mtime_ns == hmd->et_data.calib_mtime_ns && size == hmd->et_data.calib_size) {
+		return;
+	}
+	hmd->et_data.calib_mtime_ns = mtime_ns;
+	hmd->et_data.calib_size = size;
+
+	struct psvr2_eye_calib calib = psvr2_eye_calib_none();
+	bool read = false;
+	FILE *f = mtime_ns != 0 ? fopen(path, "r") : NULL;
+	if (f != NULL) {
+		read = psvr2_eye_calib_read(f, &calib);
+		fclose(f);
+	}
+	os_mutex_lock(&hmd->et_data.data_mutex);
+	hmd->et_data.calib = calib;
+	os_mutex_unlock(&hmd->et_data.data_mutex);
+
+	if (read) {
+		PSVR2_INFO(hmd, "Eye tracking: using your calibration (yaw %+.1f deg x%.2f, pitch %+.1f deg x%.2f)", calib.yaw[0],
+		           calib.yaw[1], calib.pitch[0], calib.pitch[2]);
+	} else if (mtime_ns != 0) {
+		PSVR2_WARN(hmd, "Eye tracking: %s isn't a calibration, not used", path);
+	} else {
+		PSVR2_INFO(hmd, "Eye tracking: calibration removed, using the headset's gaze as it is");
+	}
 }
 
 static void *
@@ -219,7 +279,11 @@ psvr2_eye_tracking_control_thread(void *usrptr)
 	while (os_thread_helper_is_running_locked(&hmd->et_data.eye_tracking_thread) && result >= 0) {
 		os_thread_helper_unlock(&hmd->et_data.eye_tracking_thread);
 
+		eye_calib_check_file(hmd);
+
+		os_mutex_lock(&hmd->et_data.data_mutex);
 		bool enable = hmd->et_data.want_enabled || hmd->et_data.force_enable;
+		os_mutex_unlock(&hmd->et_data.data_mutex);
 
 		enum psvr2_gaze_stream_subcommand subcmd =
 		    enable ? PSVR2_GAZE_STREAM_SUBCMD_ENABLE : PSVR2_GAZE_STREAM_SUBCMD_DISABLE;
@@ -232,7 +296,9 @@ psvr2_eye_tracking_control_thread(void *usrptr)
 			return NULL;
 		}
 
+		os_mutex_lock(&hmd->et_data.data_mutex);
 		hmd->et_data.enabled = enable;
+		os_mutex_unlock(&hmd->et_data.data_mutex);
 
 		os_nanosleep(U_TIME_1S_IN_NS);
 
@@ -253,9 +319,13 @@ psvr2_free_et_data(struct psvr2_hmd *hmd)
 	u_var_remove_root(&hmd->et_data);
 
 	// stop the ET thread
-	os_thread_helper_destroy(&hmd->et_data.eye_tracking_thread);
+	if (hmd->et_data.eye_tracking_thread.initialized) {
+		os_thread_helper_destroy(&hmd->et_data.eye_tracking_thread);
+	}
 
-	m_relation_history_destroy(&hmd->et_data.gaze_relation_history);
+	if (hmd->et_data.gaze_relation_history != NULL) {
+		m_relation_history_destroy(&hmd->et_data.gaze_relation_history);
+	}
 
 	if (hmd->et_data.data_mutex_created) {
 		os_mutex_destroy(&hmd->et_data.data_mutex);
@@ -265,17 +335,55 @@ psvr2_free_et_data(struct psvr2_hmd *hmd)
 	// so we don't do that here, even if we init it in this file
 }
 
+/* Restore an explicitly configured Toolkit-compatible calibration blob, or
+ * the legacy file when no path is configured. A short USB write is a failure. */
+static bool
+psvr2_restore_gaze_calibration(struct psvr2_hmd *hmd)
+{
+	const char *calib_path = getenv("PSVR2_GAZE_CALIBRATION_PATH");
+	bool explicit_calib_path = calib_path != NULL && calib_path[0] != 0;
+	FILE *eye_calib_file = explicit_calib_path ? fopen(calib_path, "rb") :
+	    u_file_open_file_in_config_dir_subpath("psvr2", "eye_calibration.bin", "rb");
+	if (eye_calib_file != NULL) {
+		size_t file_size = 0;
+		char *contents = u_file_read_content(eye_calib_file, &file_size);
+		fclose(eye_calib_file);
+		if (contents != NULL) {
+			bool usable = file_size > 0 && file_size <= PSVR2_GAZE_CALIBRATION_MAX_SIZE &&
+			              (!explicit_calib_path ||
+			               psvr2_gaze_calibration_is_valid((const uint8_t *)contents, file_size));
+			if (!usable) {
+				PSVR2_WARN(hmd, "Ignoring invalid gaze calibration file");
+			} else {
+				int transferred = 0;
+				int ret = libusb_bulk_transfer(hmd->dev, LIBUSB_ENDPOINT_OUT | PSVR2_GAZE_INTERFACE,
+				                           (uint8_t *)contents, (int)file_size, &transferred, 1000);
+				if (ret < 0 || transferred != (int)file_size) {
+					PSVR2_ERROR(hmd, "Could not send complete gaze calibration: %d, %d/%zu bytes",
+					            ret, transferred, file_size);
+					free(contents);
+					return false;
+				}
+			}
+			free(contents);
+		}
+	}
+
+	return true;
+}
+
 int
 psvr2_start_gaze_tracking(struct psvr2_hmd *hmd)
 {
 	int ret;
 
 	ret = os_mutex_init(&hmd->et_data.data_mutex);
-	if (ret < 0) {
+	if (ret != 0) {
 		PSVR2_ERROR(hmd, "Could not create mutex for eye tracking data");
 		return ret;
 	}
 	hmd->et_data.data_mutex_created = true;
+	hmd->et_data.calib = psvr2_eye_calib_none(); // before the first gaze packet
 
 	// Gaze endpoint
 	hmd->gaze_xfer = libusb_alloc_transfer(0);
@@ -294,13 +402,6 @@ psvr2_start_gaze_tracking(struct psvr2_hmd *hmd)
 	                          USB_GAZE_XFER_SIZE, gaze_xfer_cb, hmd, 0);
 	hmd->gaze_xfer->flags |= LIBUSB_TRANSFER_FREE_BUFFER;
 
-	ret = libusb_submit_transfer(hmd->gaze_xfer);
-	if (ret < 0) {
-		PSVR2_ERROR(hmd, "Could not submit USB transfer for gaze data");
-		return ret;
-	}
-	hmd->usb_active_xfers++;
-
 	m_relation_history_create(&hmd->et_data.gaze_relation_history);
 	if (hmd->et_data.gaze_relation_history == NULL) {
 		PSVR2_ERROR(hmd, "Could not create relation history");
@@ -308,35 +409,17 @@ psvr2_start_gaze_tracking(struct psvr2_hmd *hmd)
 	}
 
 	ret = os_thread_helper_init(&hmd->et_data.eye_tracking_thread);
-	if (ret < 0) {
+	if (ret != 0) {
 		PSVR2_ERROR(hmd, "Could not create thread for eye tracking keepalive");
 		return -1;
 	}
 
-	FILE *eye_calib_file = u_file_open_file_in_config_dir_subpath("psvr2", "eye_calibration.bin", "r");
-
-	if (eye_calib_file) {
-		size_t file_size;
-		char *contents = u_file_read_content(eye_calib_file, &file_size);
-
-		if (contents != NULL) {
-			ret = libusb_bulk_transfer(hmd->dev, LIBUSB_ENDPOINT_OUT | PSVR2_GAZE_INTERFACE,
-			                           (uint8_t *)contents, file_size, NULL, 1000);
-			if (ret < 0) {
-				PSVR2_ERROR(hmd, "Could not send gaze calibration");
-				free(contents);
-				fclose(eye_calib_file);
-				return -1;
-			}
-
-			free(contents);
-		}
-
-		fclose(eye_calib_file);
+	if (!psvr2_restore_gaze_calibration(hmd)) {
+		return -1;
 	}
 
 	ret = os_thread_helper_start(&hmd->et_data.eye_tracking_thread, psvr2_eye_tracking_control_thread, hmd);
-	if (ret < 0) {
+	if (ret != 0) {
 		PSVR2_ERROR(hmd, "Could not start gaze keepalive thread");
 		return -1;
 	}
@@ -399,6 +482,7 @@ psvr2_start_gaze_tracking(struct psvr2_hmd *hmd)
 		u_var_add_bool(&hmd->et_data, &combined->gaze_point_valid, "Gaze Direction Valid");
 		u_var_add_vec3_f32(&hmd->et_data, &combined->gaze_direction, "Gaze Direction");
 		u_var_add_vec3_f32(&hmd->et_data, &combined->filtered_gaze_direction, "Filtered Gaze Direction");
+		u_var_add_vec3_f32(&hmd->et_data, &combined->calibrated_gaze_direction, "Calibrated Gaze Direction");
 
 		u_var_add_bool(&hmd->et_data, &combined->gaze_point_valid, "Gaze Point Valid");
 		u_var_add_vec3_f32(&hmd->et_data, &combined->gaze_point, "Gaze Point");
@@ -414,6 +498,13 @@ psvr2_start_gaze_tracking(struct psvr2_hmd *hmd)
 		u_var_add_vec3_f32(&hmd->et_data, &combined->unk_float_18, "unk_float_18");
 	}
 
+	// Last, because its callback uses the history and the filters.
+	ret = psvr2_usb_submit(hmd, hmd->gaze_xfer);
+	if (ret < 0) {
+		PSVR2_ERROR(hmd, "Could not submit USB transfer for gaze data");
+		return ret;
+	}
+
 	return 0;
 }
 
@@ -427,12 +518,16 @@ psvr2_get_face_tracking(struct xrt_device *xdev,
 
 	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
 
+	/* The clock offset is updated under data_lock by the status callback. */
+	os_mutex_lock(&hmd->data_lock);
+	timepoint_ns hw2mono_vts = hmd->hw2mono_vts;
+	os_mutex_unlock(&hmd->data_lock);
 	os_mutex_lock(&hmd->et_data.data_mutex);
 
 	// @todo: store a history of facial sample data to be able to interpolate/extrapolate to at_timestamp_ns
 	//        for now, let's just always use the latest data
 
-	timepoint_ns latest_local_sample_time_ns = hmd->et_data.last_remote_report_sample_time_ns + hmd->hw2mono_vts;
+	timepoint_ns latest_local_sample_time_ns = hmd->et_data.last_remote_report_sample_time_ns + hw2mono_vts;
 
 	bool gaze_directions_valid = true;
 	float confidence[2];

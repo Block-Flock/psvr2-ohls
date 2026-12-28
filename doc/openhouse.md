@@ -1,0 +1,60 @@
+# Lighthouse tracking with OpenHouse {#openhouse}
+
+<!--
+Copyright 2026, Block-Flock.
+SPDX-License-Identifier: BSL-1.0
+-->
+
+[OpenHouse](https://github.com/YusufOzmen01/openhouse) is an open source
+replacement for SteamVR's lighthouse driver. The `steamvr_lh` driver can load it
+from any folder, so lighthouse controllers and trackers work next to a PS VR2
+without Valve's driver, and without SteamVR being installed.
+
+## Use
+
+Unpack a release of OpenHouse and point `OPENHOUSE_PATH` at the folder:
+
+```sh
+OPENHOUSE_PATH=$HOME/openhouse-linux-x64 monado-service
+```
+
+- `OPENHOUSE_PATH` is the folder with `driver_lighthouse.so` in it, or that file.
+- Lighthouse devices are turned on for the PS VR2 by setting it.
+  `STEAMVR_LH_ENABLE=false` turns them off again.
+- With a wrong path no lighthouse devices are created. Valve's driver is never
+  used instead.
+- Without `OPENHOUSE_PATH` nothing changes: `STEAMVR_LH_ENABLE=true` loads the
+  driver from the SteamVR install.
+- Turn controllers and trackers on before starting Monado. Raise
+  `LH_DISCOVER_WAIT_MS` (3000 by default) if some are missed.
+- PS VR2 Sense controllers that are connected keep the left and right hand roles.
+
+Lighthouse devices are in OpenHouse's room, the headset is in its own. See
+@ref psvr2-lighthouse-sync to line the two up.
+
+## CPUs without AVX2
+
+Release 1.0.5 has no AVX2 or FMA code. Commit 3e3aa6c (2026-12-23), after that
+release, turns both on, and a build with them crashes on a CPU without AVX2. Build
+newer versions like this:
+
+```sh
+git clone --recursive https://github.com/YusufOzmen01/openhouse
+cd openhouse
+sed -i 's/-mavx2/-mno-avx2/; s/-mfma/-mno-fma/' \
+	CMakeLists.txt cmake/triplets/x64-linux-static-release.cmake
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build
+OPENHOUSE_PATH=$PWD/build/openvr/lighthouse monado-service
+```
+
+## Check it without hardware
+
+`openhouse_replay` opens the PS VR2 builder without a headset and plays one of
+OpenHouse's recordings through it:
+
+```sh
+OPENHOUSE_PATH=$HOME/openhouse-linux-x64 \
+LH_REPLAY=openhouse/tests/data/captures/ms-n2-all/input.lhraw \
+build/tests/openhouse_replay
+```

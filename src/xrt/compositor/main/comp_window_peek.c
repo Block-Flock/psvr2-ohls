@@ -300,13 +300,15 @@ comp_window_peek_blit(struct comp_window_peek *w, VkImage src, int32_t width, in
 		create_images(w);
 	}
 
-	while (!comp_target_check_ready(&w->base.base))
-		;
+	if (!comp_target_check_ready(&w->base.base)) {
+		return;
+	}
 
-	uint32_t current;
+	uint32_t current = 0;
 	VkResult ret = comp_target_acquire(&w->base.base, &current);
 	if (ret != VK_SUCCESS) {
 		COMP_ERROR(w->c, "comp_target_acquire: %s", vk_result_string(ret));
+		return;
 	}
 
 	VkImage dst = w->base.base.images[current].handle;
@@ -320,7 +322,19 @@ comp_window_peek_blit(struct comp_window_peek *w, VkImage src, int32_t width, in
 	// For writing and submitting commands.
 	vk_cmd_pool_lock(&w->pool);
 
+	ret = vk->vkResetCommandPool(vk->device, w->pool.pool, 0);
+	if (ret != VK_SUCCESS) {
+		vk_cmd_pool_unlock(&w->pool);
+		VK_ERROR(vk, "Error: Could not reset command buffer.\n");
+		return;
+	}
+
 	ret = vk->vkBeginCommandBuffer(w->cmd, &begin_info);
+	if (ret != VK_SUCCESS) {
+		vk_cmd_pool_unlock(&w->pool);
+		VK_ERROR(vk, "Error: Could not begin command buffer.\n");
+		return;
+	}
 
 	VkImageSubresourceRange range = {
 	    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,

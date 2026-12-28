@@ -109,7 +109,7 @@ static const char *required_device_extensions[] = {
 };
 
 static const char *optional_device_extensions[] = {
-    VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, //
+    // VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, // Broken on NVIDIA 610 Ampere
     VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME,   //
 
 // Platform version of "external_fence" and "external_semaphore"

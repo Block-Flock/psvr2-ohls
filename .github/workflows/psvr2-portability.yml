@@ -1,0 +1,105 @@
+name: PS VR2 portable gaze transport
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - 'src/xrt/drivers/psvr2/**'
+      - 'src/xrt/drivers/pssense/**'
+      - 'src/external/questlhsync/**'
+      - 'tests/tests_psvr2_lighthouse_sync.cpp'
+      - 'tests/psvr2_lighthouse_sync_test.py'
+      - 'tests/pssense_clock_test.py'
+      - 'tests/pssense_haptic_test.py'
+      - 'tests/pssense_start_test.py'
+      - 'tests/pssense_input_integration.*'
+      - 'tests/psvr2_usb_accounting_test.py'
+      - 'tests/psvr2_usb_start_lock_test.py'
+      - 'tests/psvr2_feature_state_test.py'
+      - 'tests/psvr2_vi_capture_test.py'
+      - 'tests/psvr2_vd_capture_test.py'
+      - 'tests/psvr2_brightness_test.py'
+      - 'tests/psvr2_haptic_test.py'
+      - 'tests/psvr2_see_through_test.py'
+      - 'tests/psvr2_slam_align_test.py'
+      - 'tests/psvr2_slam_packet_test.py'
+      - 'tests/psvr2_gaze_publish_test.py'
+      - 'tests/psvr2_gaze_calibration_test.py'
+      - 'tests/psvr2_shared_stream_test.py'
+      - 'tests/psvr2_driver_compile_smoke.py'
+      - 'tools/psvr2_gaze_probe.py'
+      - 'tests/psvr2_gaze_abi_test.c'
+      - '.github/workflows/psvr2-portability.yml'
+  workflow_dispatch:
+
+jobs:
+  c-abi:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libusb headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev libusb-1.0-0-dev pkg-config
+      - name: Compile real PS VR2 driver sources
+        run: python3 tests/psvr2_driver_compile_smoke.py
+      - name: Compile x86-64 baseline and optional ISA variants
+        if: runner.arch == 'X64'
+        run: |
+          for FLAGS in "-msse2 -mno-avx -mno-avx2" "-mavx -mno-avx2" "-mavx2"; do
+            python3 tests/psvr2_driver_compile_smoke.py --cflags="$FLAGS"
+          done
+      - name: Check native platform baseline
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -O2 tests/psvr2_gaze_abi_test.c -o /tmp/psvr2-abi
+          /tmp/psvr2-abi
+      - name: Exercise USB transfer accounting
+        run: python3 tests/psvr2_usb_accounting_test.py
+      - name: Align simulated lighthouse base stations
+        run: python3 tests/psvr2_lighthouse_sync_test.py
+      - name: Exercise eye and face feature state
+        run: python3 tests/psvr2_feature_state_test.py
+      - name: Check that starting USB holds no lock while waiting
+        run: python3 tests/psvr2_usb_start_lock_test.py
+      - name: Exercise VI capture
+        run: python3 tests/psvr2_vi_capture_test.py
+      - name: Exercise Sense controller clock and haptics
+        run: |
+          python3 tests/pssense_clock_test.py
+          python3 tests/pssense_haptic_test.py
+          python3 tests/pssense_start_test.py
+          python3 tests/pssense_input_integration.py
+      - name: Exercise shared-stream restart
+        run: python3 tests/psvr2_shared_stream_test.py
+      - name: Exercise SLAM packet filtering
+        run: python3 tests/psvr2_slam_packet_test.py
+      - name: Exercise experimental HMD haptics
+        run: python3 tests/psvr2_haptic_test.py
+      - name: Exercise see-through
+        run: python3 tests/psvr2_see_through_test.py
+      - name: Exercise hiding of tracking jumps
+        run: python3 tests/psvr2_slam_align_test.py
+      - name: Exercise brightness control
+        run: python3 tests/psvr2_brightness_test.py
+      - name: Exercise calibration capture
+        run: python3 tests/psvr2_vd_capture_test.py
+      - name: Exercise gaze calibration persistence
+        run: python3 tests/psvr2_gaze_calibration_test.py
+      - name: Exercise type-6 gaze publication
+        run: python3 tests/psvr2_gaze_publish_test.py
+      - name: Exercise gaze diagnostic
+        run: python3 tools/psvr2_gaze_probe.py --self-test
+      - name: Exercise native stream reader without headset
+        run: python3 tests/psvr2_gaze_stream_smoke.py
+      - name: Check x86-64 SSE2-only baseline, AVX1 and AVX2 variants
+        if: runner.arch == 'X64'
+        run: |
+          for FLAGS in "-msse2 -mno-avx -mno-avx2" "-mavx -mno-avx2" "-mavx2"; do
+            cc -std=c11 -Wall -Wextra -Werror -O2 $FLAGS tests/psvr2_gaze_abi_test.c -o /tmp/psvr2-abi
+            /tmp/psvr2-abi
+          done

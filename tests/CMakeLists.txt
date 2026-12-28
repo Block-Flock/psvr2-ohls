@@ -24,6 +24,9 @@ set(tests
     tests_pose
     tests_vec3_angle
 	)
+if(XRT_BUILD_DRIVER_PSVR2)
+	list(APPEND tests tests_psvr2_eye_calib)
+endif()
 if(XRT_HAVE_D3D11)
 	list(APPEND tests tests_aux_d3d_d3d11 tests_comp_client_d3d11)
 endif()
@@ -46,6 +49,10 @@ if(XRT_HAVE_OPENGL
 endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_levenbergmarquardt)
+endif()
+
+if(XRT_BUILD_DRIVER_PSVR2)
+	list(APPEND tests tests_psvr2_lighthouse_sync)
 endif()
 
 foreach(testname ${tests})
@@ -71,6 +78,13 @@ target_link_libraries(tests_quat_change_of_basis PRIVATE aux_math)
 target_link_libraries(tests_quat_swing_twist PRIVATE aux_math)
 target_link_libraries(tests_vec3_angle PRIVATE aux_math)
 
+if(TARGET tests_psvr2_eye_calib)
+	target_include_directories(
+		tests_psvr2_eye_calib PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/psvr2_eye_calibration
+		)
+	target_link_libraries(tests_psvr2_eye_calib PRIVATE drv_includes aux_math)
+endif()
+
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	target_link_libraries(
 		tests_levenbergmarquardt
@@ -80,6 +94,13 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 			t_ht_mercury_kine_lm_includes
 			t_ht_mercury
 			t_ht_mercury_kine_lm
+		)
+endif()
+
+if(XRT_BUILD_DRIVER_PSVR2)
+	target_link_libraries(
+		tests_psvr2_lighthouse_sync PRIVATE xrt-interfaces drv_includes drv_psvr2 aux_util
+						    xrt-external-questlhsync
 		)
 endif()
 
@@ -118,4 +139,23 @@ endif()
 
 if(XRT_HAVE_VULKAN AND XRT_HAVE_D3D12)
 	target_link_libraries(tests_aux_d3d_d3d12 PRIVATE comp_util aux_vk)
+endif()
+
+# Not run by ctest, it needs OpenHouse and a recording, see doc/openhouse.md.
+if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE)
+	add_executable(openhouse_replay openhouse_replay.c)
+	target_link_libraries(
+		openhouse_replay
+		PRIVATE
+			xrt-interfaces
+			aux_util
+			aux_math
+			aux_os
+			target_lists
+			xrt-external-cjson
+		)
+	target_include_directories(
+		openhouse_replay PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/common
+		)
+	set_target_properties(openhouse_replay PROPERTIES FOLDER monado_tests)
 endif()

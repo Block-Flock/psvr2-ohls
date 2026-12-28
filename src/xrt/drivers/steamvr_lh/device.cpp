@@ -536,6 +536,7 @@ ControllerDevice::update_skeleton_transforms(std::span<const vr::VRBoneTransform
 	if (!m_relation_history_get_latest(relation_hist, &timestamp, &joint_set.hand_pose)) {
 		return;
 	}
+	align_relation(&joint_set.hand_pose);
 	joint_set.is_active = true;
 	auto &joints = joint_set.values.hand_joint_set_default;
 
@@ -741,6 +742,26 @@ void
 Device::get_pose(uint64_t at_timestamp_ns, xrt_space_relation *out_relation)
 {
 	m_relation_history_get(this->relation_hist, at_timestamp_ns, out_relation);
+	align_relation(out_relation);
+}
+
+void
+Device::align_relation(xrt_space_relation *relation) const
+{
+	xrt_pose alignment;
+	if (ctx->aligner.get_alignment == nullptr ||
+	    !ctx->aligner.get_alignment(ctx->aligner.userdata, &alignment)) {
+		return;
+	}
+
+	// The history has the chaperone's transform in it.
+	xrt_pose correction;
+	math_pose_invert(&chaperone, &correction);
+	math_pose_transform(&alignment, &correction, &correction);
+
+	math_pose_transform(&correction, &relation->pose, &relation->pose);
+	math_quat_rotate_vec3(&correction.orientation, &relation->linear_velocity, &relation->linear_velocity);
+	math_quat_rotate_vec3(&correction.orientation, &relation->angular_velocity, &relation->angular_velocity);
 }
 
 xrt_result_t
@@ -1095,6 +1116,17 @@ operator|=(xrt_space_relation_flags &a, xrt_space_relation_flags b)
 {
 	a = a | b;
 	return a;
+}
+
+xrt_pose
+raw_pose_from_driver_pose(const vr::DriverPose_t &pose)
+{
+	const xrt_pose world = copy_pose(pose.qWorldFromDriverRotation, pose.vecWorldFromDriverTranslation);
+	const xrt_pose local = copy_pose(pose.qDriverFromHeadRotation, pose.vecDriverFromHeadTranslation);
+	xrt_pose ret = copy_pose(pose.qRotation, pose.vecPosition);
+	math_pose_transform(&ret, &local, &ret);
+	math_pose_transform(&world, &ret, &ret);
+	return ret;
 }
 
 void

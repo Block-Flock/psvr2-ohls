@@ -53,6 +53,12 @@ u_sink_create_format_converter(struct xrt_frame_context *xfctx,
                                struct xrt_frame_sink **out_xfs);
 
 /*!
+ * Decode a BC4 frame into a newly allocated L8 frame.
+ */
+bool
+u_frame_create_from_bc4(struct xrt_frame *source, struct xrt_frame **out_frame);
+
+/*!
  * @public @memberof xrt_frame_sink
  * @see xrt_frame_context
  */

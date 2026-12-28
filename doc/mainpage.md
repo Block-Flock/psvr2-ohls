@@ -56,6 +56,7 @@ State Trackers consume implementations of these APIs provided by other modules.
   IPC, OpenXR, etc) are brought together for use.
 * @ref ipc-design
 * @ref frame-pacing
+* @ref openhouse - Lighthouse tracking with OpenHouse instead of Valve's driver.
 * @ref htc-drivers - How the various drivers for HTC headsets interact with
   each other.
 * @ref implementing-openvr-interfaces - How to improve our OpenVR state tracker.

@@ -33,7 +33,9 @@
 #include "steamvr_lh_interface.h"
 #include "device.hpp"
 
+#include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <dlfcn.h>
 #include <memory>
 #include <cmath>
@@ -88,6 +90,9 @@ namespace {
 DEBUG_GET_ONCE_LOG_OPTION(lh_log, "LIGHTHOUSE_LOG", U_LOGGING_INFO)
 DEBUG_GET_ONCE_BOOL_OPTION(lh_load_slimevr, "LH_LOAD_SLIMEVR", false)
 DEBUG_GET_ONCE_NUM_OPTION(lh_discover_wait_ms, "LH_DISCOVER_WAIT_MS", 3000)
+DEBUG_GET_ONCE_OPTION(lh_enable, "STEAMVR_LH_ENABLE", nullptr)
+//! Folder of an unpacked OpenHouse package, or its driver_lighthouse.so. Loaded instead of Valve's driver.
+DEBUG_GET_ONCE_OPTION(openhouse_path, "OPENHOUSE_PATH", nullptr)
 
 static constexpr size_t MAX_CONTROLLERS = 16;
 
@@ -102,6 +107,9 @@ struct steamvr_lh_system
 };
 
 struct steamvr_lh_system *svrs = U_TYPED_CALLOC(struct steamvr_lh_system);
+
+//! For the next context.
+struct steamvr_lh_space_aligner next_aligner = {};
 
 
 // ~/.steam/root is a symlink to where the Steam root is
@@ -144,6 +152,33 @@ find_steamvr_install()
 	return std::string();
 }
 
+//! Returns the path given in OPENHOUSE_PATH, empty if it is not set.
+std::string
+get_openhouse_path()
+{
+	const char *path = debug_get_option_openhouse_path();
+	return path != nullptr ? std::string(path) : std::string();
+}
+
+//! Find the driver library in OPENHOUSE_PATH, empty if there is none.
+std::string
+find_openhouse_driver(const std::filesystem::path &path)
+{
+	const std::filesystem::path candidates[] = {
+	    path,
+	    path / ("driver_lighthouse" OVR_PLAT_EXT),
+	    path / "bin" / OVR_PLAT_SUBDIR / ("driver_lighthouse" OVR_PLAT_EXT),
+	};
+	for (const auto &candidate : candidates) {
+		std::error_code ec;
+		if (std::filesystem::is_regular_file(candidate, ec)) {
+			// We change directory before loading, so a relative path has to be resolved here.
+			return std::filesystem::absolute(candidate, ec).string();
+		}
+	}
+	return std::string();
+}
+
 } // namespace
 
 #define CTX_ERR(...) U_LOG_IFL_E(log_level, __VA_ARGS__)
@@ -166,6 +201,7 @@ Context::create(const std::string &steam_install,
 	std::shared_ptr<Context> c =
 	    std::make_shared<Context>(steam_install, steamvr_install, debug_get_log_option_lh_log());
 	c->providers = std::move(providers);
+	c->aligner = std::exchange(next_aligner, {});
 	std::strncpy(c->name, "SteamVR Lighthouse Tracking", XRT_TRACKING_NAME_LEN);
 	c->type = XRT_TRACKING_TYPE_LIGHTHOUSE;
 	c->initial_offset = XRT_POSE_IDENTITY;
@@ -187,6 +223,18 @@ Context::~Context()
 {
 	for (vr::IServerTrackedDeviceProvider *const &provider : providers)
 		provider->Cleanup();
+	if (aligner.destroy != nullptr) {
+		aligner.destroy(aligner.userdata);
+	}
+}
+
+extern "C" void
+steamvr_lh_set_space_aligner(const struct steamvr_lh_space_aligner *aligner)
+{
+	if (next_aligner.destroy != nullptr) {
+		next_aligner.destroy(next_aligner.userdata);
+	}
+	next_aligner = *aligner;
 }
 
 /***** IVRDriverContext methods *****/
@@ -354,6 +402,82 @@ Context::setup_controller(const char *serial, vr::ITrackedDeviceServerDriver *dr
 	return true;
 }
 
+bool
+Context::setup_base_station(const char *serial, vr::ITrackedDeviceServerDriver *driver)
+{
+	uint32_t index = 0;
+	{
+		std::lock_guard lk(base_station_mut);
+		if (base_stations.size() >= MAX_BASE_STATIONS) {
+			CTX_WARN("More than %u base stations", MAX_BASE_STATIONS);
+			return false;
+		}
+		index = FIRST_BASE_STATION + (uint32_t)base_stations.size();
+		base_stations.push_back({serial, driver, {}, {}});
+	}
+
+	// Calls back to set properties and poses.
+	vr::EVRInitError err = driver->Activate(index);
+	if (err != vr::VRInitError_None) {
+		CTX_WARN("Activating base station failed: error %u", err);
+	}
+	// The slot stays in use, others may have been added since.
+	return err == vr::VRInitError_None;
+}
+
+void
+Context::base_station_pose_updated(uint32_t index, const vr::DriverPose_t &pose)
+{
+	if (!pose.poseIsValid || !pose.deviceIsConnected || pose.result != vr::TrackingResult_Running_OK) {
+		return;
+	}
+
+	std::string serial;
+	uint32_t channel = 0;
+	{
+		std::lock_guard lk(base_station_mut);
+		if (index >= base_stations.size()) {
+			return;
+		}
+		const BaseStation &b = base_stations[index];
+		serial = b.serial;
+		// The label is the channel of a 2.0 base station. A 1.0 one's is "A", "b" or "c", but may also be a number
+		// if it runs openhouse's firmware.
+		if (b.model.rfind("HTC", 0) != 0) {
+			const long label = std::strtol(b.mode_label.c_str(), nullptr, 10);
+			channel = label >= 1 && label <= 16 ? (uint32_t)label : 0;
+		}
+	}
+
+	const xrt_pose raw = raw_pose_from_driver_pose(pose);
+	aligner.station_updated(aligner.userdata, serial.c_str(), &raw, channel);
+}
+
+vr::ETrackedPropertyError
+Context::base_station_write_properties(uint32_t index, vr::PropertyWrite_t *batch, uint32_t count)
+{
+	std::lock_guard lk(base_station_mut);
+	if (index >= base_stations.size()) {
+		return vr::TrackedProp_InvalidContainer;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		vr::PropertyWrite_t &p = batch[i];
+		p.eError = vr::TrackedProp_Success; // The driver's helpers return this one.
+		std::string *dst = p.prop == vr::Prop_ModelNumber_String ? &base_stations[index].model
+		                   : p.prop == vr::Prop_ModeLabel_String ? &base_stations[index].mode_label
+		                                                         : nullptr;
+		if (dst == nullptr) {
+			continue;
+		}
+		dst->clear();
+		if (p.writeType == vr::PropertyWrite_Set && p.pvBuffer != nullptr) {
+			const char *str = static_cast<const char *>(p.pvBuffer);
+			dst->assign(str, strnlen(str, p.unBufferSize));
+		}
+	}
+	return vr::TrackedProp_Success;
+}
+
 void
 Context::run_frame()
 {
@@ -387,7 +511,7 @@ Context::TrackedDeviceAdded(const char *pchDeviceSerialNumber,
 	}
 	case vr::TrackedDeviceClass_TrackingReference: {
 		CTX_INFO("Found lighthouse base station: %s", pchDeviceSerialNumber);
-		return false;
+		return aligner.station_updated != nullptr && setup_base_station(pchDeviceSerialNumber, pDriver);
 	}
 	case vr::TrackedDeviceClass_GenericTracker: {
 		CTX_INFO("Found lighthouse tracker: %s", pchDeviceSerialNumber);
@@ -405,6 +529,11 @@ Context::TrackedDevicePoseUpdated(uint32_t unWhichDevice, const vr::DriverPose_t
 {
 	assert(sizeof(newPose) == unPoseStructSize);
 
+	if (unWhichDevice >= FIRST_BASE_STATION && aligner.station_updated != nullptr) {
+		base_station_pose_updated(unWhichDevice - FIRST_BASE_STATION, newPose);
+		return;
+	}
+
 	// Check for valid device index, allowing for the HMD plus up to MAX_CONTROLLERS controllers
 	if (unWhichDevice > MAX_CONTROLLERS)
 		return;
@@ -421,6 +550,15 @@ Context::TrackedDevicePoseUpdated(uint32_t unWhichDevice, const vr::DriverPose_t
 
 	assert(dev);
 	dev->update_pose(newPose);
+
+	if (aligner.device_updated != nullptr && newPose.poseIsValid &&
+	    newPose.result == vr::TrackingResult_Running_OK) {
+		const xrt_pose raw = raw_pose_from_driver_pose(newPose);
+		const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		                           std::chrono::steady_clock::now().time_since_epoch())
+		                           .count();
+		aligner.device_updated(aligner.userdata, unWhichDevice, &raw.position, now_ns);
+	}
 }
 
 void
@@ -802,6 +940,10 @@ Context::WritePropertyBatch(vr::PropertyContainerHandle_t ulContainerHandle,
                             vr::PropertyWrite_t *pBatch,
                             uint32_t unBatchEntryCount)
 {
+	if (ulContainerHandle > FIRST_BASE_STATION && pBatch) {
+		return base_station_write_properties((uint32_t)ulContainerHandle - 1 - FIRST_BASE_STATION, pBatch,
+		                                     unBatchEntryCount);
+	}
 	Device *device = prop_container_to_device(ulContainerHandle);
 	if (!device)
 		return vr::TrackedProp_InvalidContainer;
@@ -845,6 +987,13 @@ Context::TrackedDeviceToPropertyContainer(vr::TrackedDeviceIndex_t nDevice)
 	}
 	if (nDevice >= 1 && nDevice <= MAX_CONTROLLERS && this->controller[nDevice - 1]) {
 		return container;
+	}
+
+	if (nDevice >= FIRST_BASE_STATION) {
+		std::lock_guard lk(base_station_mut);
+		if (nDevice - FIRST_BASE_STATION < base_stations.size()) {
+			return container;
+		}
 	}
 
 	return vr::k_ulInvalidPropertyContainer;
@@ -902,10 +1051,35 @@ destroy(struct xrt_system_devices *xsysd)
 	free(svrs);
 }
 
+extern "C" bool
+steamvr_lh_is_enabled(void)
+{
+	const char *enable = debug_get_option_lh_enable();
+	if (enable != nullptr) {
+		return debug_string_to_bool(enable);
+	}
+
+	return !get_openhouse_path().empty();
+}
+
 extern "C" enum xrt_result
 steamvr_lh_create_devices(struct xrt_prober *xp, struct xrt_system_devices **out_xsysd)
 {
 	u_logging_level level = debug_get_log_option_lh_log();
+
+	const std::string openhouse_path = get_openhouse_path();
+	std::string openhouse_driver{};
+	if (!openhouse_path.empty()) {
+		openhouse_driver = find_openhouse_driver(openhouse_path);
+		if (openhouse_driver.empty()) {
+			// Don't fall back to Valve's driver, that would hide the mistake.
+			U_LOG_IFL_E(level,
+			            "OPENHOUSE_PATH is set, but there is no driver_lighthouse" OVR_PLAT_EXT " in %s",
+			            openhouse_path.c_str());
+			return xrt_result::XRT_ERROR_DEVICE_CREATION_FAILED;
+		}
+	}
+
 	// The driver likes to create a bunch of transient folders -
 	// let's try to make sure they're created where they normally are.
 	std::filesystem::path dir = STEAM_INSTALL_DIR + "/config/lighthouse";
@@ -925,17 +1099,20 @@ steamvr_lh_create_devices(struct xrt_prober *xp, struct xrt_system_devices **out
 		steamvr = find_steamvr_install();
 	}
 
-	if (steamvr.empty()) {
+	if (!steamvr.empty()) {
+		U_LOG_IFL_I(level, "Found SteamVR install: %s", steamvr.c_str());
+	} else if (!openhouse_driver.empty()) {
+		// Only used for hand animations and default settings, which OpenHouse has fallbacks for.
+		U_LOG_IFL_I(level, "SteamVR is not installed, using OpenHouse without it");
+	} else {
 		U_LOG_IFL_E(level, "Could not find where SteamVR is installed!");
 		return xrt_result::XRT_ERROR_DEVICE_CREATION_FAILED;
 	}
 
-	U_LOG_IFL_I(level, "Found SteamVR install: %s", steamvr.c_str());
-
 	std::vector<vr::IServerTrackedDeviceProvider *> drivers = {};
-	const auto loadDriver = [&](const std::string &soPath, bool require) {
+	const auto loadDriver = [&](const std::string &path, bool require) {
 		// TODO: support windows?
-		void *driver_lib = dlopen((steamvr + soPath).c_str(), RTLD_LAZY);
+		void *driver_lib = dlopen(path.c_str(), RTLD_LAZY);
 		if (!driver_lib) {
 			U_LOG_IFL_E(level, "Couldn't open driver lib: %s", dlerror());
 			return !require;
@@ -950,18 +1127,24 @@ steamvr_lh_create_devices(struct xrt_prober *xp, struct xrt_system_devices **out
 		auto factory = reinterpret_cast<HmdDriverFactory_t>(sym);
 
 		vr::EVRInitError err = vr::VRInitError_None;
-		drivers.push_back(static_cast<vr::IServerTrackedDeviceProvider *>(
-		    factory(vr::IServerTrackedDeviceProvider_Version, (int *)&err)));
-		if (err != vr::VRInitError_None) {
+		auto *provider = static_cast<vr::IServerTrackedDeviceProvider *>(
+		    factory(vr::IServerTrackedDeviceProvider_Version, (int *)&err));
+		if (err != vr::VRInitError_None || provider == nullptr) {
 			U_LOG_IFL_E(level, "Couldn't get tracked device driver: error %u", err);
 			return false;
 		}
+		drivers.push_back(provider);
+		U_LOG_IFL_I(level, "Loaded driver: %s", path.c_str());
 		return true;
 	};
-	if (!loadDriver("/drivers/lighthouse/bin/" OVR_PLAT_SUBDIR "/driver_lighthouse" OVR_PLAT_EXT, true))
+	const std::string lighthouse_driver =
+	    !openhouse_driver.empty()
+	        ? openhouse_driver
+	        : steamvr + "/drivers/lighthouse/bin/" OVR_PLAT_SUBDIR "/driver_lighthouse" OVR_PLAT_EXT;
+	if (!loadDriver(lighthouse_driver, true))
 		return xrt_result::XRT_ERROR_DEVICE_CREATION_FAILED;
 	if (debug_get_bool_option_lh_load_slimevr() &&
-	    !loadDriver("/drivers/slimevr/bin/" OVR_PLAT_SUBDIR "/driver_slimevr" OVR_PLAT_EXT, false))
+	    !loadDriver(steamvr + "/drivers/slimevr/bin/" OVR_PLAT_SUBDIR "/driver_slimevr" OVR_PLAT_EXT, false))
 		return xrt_result::XRT_ERROR_DEVICE_CREATION_FAILED;
 	svrs->ctx = Context::create(STEAM_INSTALL_DIR, steamvr, std::move(drivers));
 	if (svrs->ctx == nullptr)

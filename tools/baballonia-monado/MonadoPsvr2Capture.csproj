@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Clone Project-Babble/Baballonia into third_party/Baballonia for local development. -->
+    <ProjectReference Include="../../third_party/Baballonia/src/Baballonia.SDK/Baballonia.SDK.csproj" />
+  </ItemGroup>
+</Project>

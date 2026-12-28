@@ -53,3 +53,11 @@ if(XRT_FEATURE_SERVICE
 	)
 	add_subdirectory(sdl_test)
 endif()
+
+if(XRT_BUILD_DRIVER_PSVR2
+   AND XRT_HAVE_VULKAN
+   AND XRT_HAVE_LINUX
+   AND NOT ANDROID
+	)
+	add_subdirectory(psvr2_eye_calibration)
+endif()

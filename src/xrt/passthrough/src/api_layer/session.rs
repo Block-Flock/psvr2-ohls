@@ -1,0 +1,1018 @@
+use glam::UVec2;
+use log::{debug, error, trace, warn};
+use openxr::{
+    AsHandle, CompositionLayerFlags, EnvironmentBlendMode, Extent2Di, Offset2Di, Rect2Di,
+    ReferenceSpaceType, SwapchainCreateFlags, SwapchainCreateInfo, SwapchainSubImage,
+    SwapchainUsageFlags, ViewStateFlags, sys::Handle as _,
+};
+use quark::{Hooked as _, Low as _, prelude::XrResult, try_xr, types::AnySession};
+use smallvec::smallvec;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use vulkano::{
+    Handle as _, VulkanObject,
+    command_buffer::{
+        AutoCommandBufferBuilder, BlitImageInfo, CommandBufferUsage, ImageBlit,
+        allocator::{CommandBufferAllocator, StandardCommandBufferAllocator},
+    },
+    descriptor_set::allocator::StandardDescriptorSetAllocator,
+    device::{DefaultQueueMutex, DeviceExtensions, DeviceQueueInfo, QueueCreateInfo},
+    image::{ImageCreateInfo, ImageLayout, ImageUsage},
+    instance::InstanceExtensions,
+    memory::allocator::{MemoryAllocator, StandardMemoryAllocator},
+    sync::GpuFuture as _,
+};
+
+use crate::api_layer::{CameraResources, PassthroughInner, XrErr, xrcvt};
+
+fn psvr2_camera_latency_offset_ns() -> u64 {
+    static OFFSET: OnceLock<u64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        let milliseconds = std::env::var("PSVR2_PASSTHROUGH_LATENCY_OFFSET_MS")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+        (milliseconds * 1_000_000.0).round() as u64
+    })
+}
+
+fn psvr2_reprojection_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PSVR2_PASSTHROUGH_REPROJECTION")
+            .ok()
+            .is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+    })
+}
+
+static PSVR2_REPROJECTION_LOGGED: AtomicBool = AtomicBool::new(false);
+
+#[allow(clippy::large_enum_variant)]
+enum SessionState {
+    Idle {
+        passthrough: Option<Arc<PassthroughInner>>,
+    },
+    Running {
+        view_type: openxr::sys::ViewConfigurationType,
+        passthrough: Option<(Arc<PassthroughInner>, Option<CameraResources>)>,
+        /// Extra swapchain for our own rendering needs
+        swapchain: openxr::Swapchain<openxr::Vulkan>,
+        images: Vec<Arc<vulkano::image::Image>>,
+        size: UVec2,
+        image_index: Option<u32>,
+    },
+}
+struct SessionDataInner {
+    device: Arc<vulkano::device::Device>,
+    queue: Arc<vulkano::device::Queue>,
+    state: SessionState,
+    system_id: openxr::SystemId,
+    allocator: Arc<dyn MemoryAllocator>,
+    cmdbuf_allocator: Arc<dyn CommandBufferAllocator>,
+    descriptor_set_allocator: Arc<StandardDescriptorSetAllocator>,
+    space: openxr::Space,
+    passthrough_retry_after: Instant,
+}
+
+fn psvr2_camera_share_path() -> Option<PathBuf> {
+    if std::env::var_os("PSVR2_PASSTHROUGH_USE_INDEX_CAMERA").is_some() {
+        return None;
+    }
+    if let Some(path) = std::env::var_os("PSVR2_CAMERA_SHARE_PATH") {
+        return Some(path.into());
+    }
+
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() })));
+    Some(runtime_dir.join("psvr2-camera.bin"))
+}
+
+impl SessionDataInner {
+    fn camera_config_for_source() -> Option<&'static crate::steam::StereoCamera> {
+        if psvr2_camera_share_path().is_some() {
+            None
+        } else {
+            PassthroughInner::camera_cfg()
+        }
+    }
+
+    fn create_camera_resources(
+        &self,
+        camera_cfg: Option<&crate::steam::StereoCamera>,
+        splash: &[u8],
+        size: UVec2,
+    ) -> Result<CameraResources, XrErr> {
+        let psvr2_path = psvr2_camera_share_path();
+        let is_psvr2 = psvr2_path.is_some();
+        let source_size = if is_psvr2 {
+            // Pipeline sizes are per eye; the shared image stores two 1016-wide
+            // BC4 eyes side by side.
+            UVec2::new(1016, 1016)
+        } else {
+            UVec2::new(crate::CAMERA_SIZE, crate::CAMERA_SIZE)
+        };
+        let camera_cfg = (!is_psvr2).then_some(camera_cfg).flatten();
+        let (camera, psvr2_calibration) = if let Some(path) = psvr2_path.as_deref() {
+            let (camera, calibration) = crate::camera::CameraThread::new_psvr2(path, splash)
+                .map_err(|e| {
+                    warn!("Failed to open PSVR2 camera stream {e:#}");
+                    XrErr::ERROR_RUNTIME_FAILURE
+                })?;
+            (camera, Some(calibration))
+        } else {
+            let camera_path = crate::find_index_camera().map_err(|e| {
+                warn!("Cannot find camera {e:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?;
+            let camera_device = v4l::Device::with_path(camera_path).map_err(|e| {
+                warn!("Failed to open camera {e:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?;
+            (
+                crate::camera::CameraThread::new(camera_device, splash),
+                None,
+            )
+        };
+        let xdg = xdg::BaseDirectories::new();
+        let pipeline_cache =
+            crate::config::load_pipeline_cache(&self.device, &xdg).map_err(|e| {
+                warn!("Failed to load pipeline cache {e:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?;
+        let render_size = if is_psvr2 { source_size } else { size };
+        let pp = crate::pipeline::Pipeline::new(
+            &self.device,
+            &self.allocator,
+            &self.cmdbuf_allocator,
+            &self.queue,
+            &self.descriptor_set_allocator,
+            if is_psvr2 {
+                crate::FrameFormat::Bc4
+            } else {
+                crate::FrameFormat::Yuyv
+            },
+            camera_cfg,
+            psvr2_calibration.as_ref(),
+            ImageLayout::ShaderReadOnlyOptimal,
+            ImageUsage::SAMPLED | ImageUsage::TRANSFER_SRC,
+            pipeline_cache,
+            source_size,
+            render_size,
+        )
+        .map_err(|e| {
+            warn!("Failed to create pipeline {e:#}");
+            XrErr::ERROR_RUNTIME_FAILURE
+        })?;
+        // Camera capture begins only on first real passthrough layer submission.
+        Ok(CameraResources {
+            camera,
+            pp,
+            blit_futures: Vec::new(),
+        })
+    }
+    /// An app may create the passthrough handle long before submitting a layer.
+    /// Creating the handle must not start the USB camera or Vulkan pipeline.
+    fn get_or_add_passthrough(&mut self) -> Result<Arc<PassthroughInner>, XrErr> {
+        Ok(match &mut self.state {
+            SessionState::Running { passthrough, .. } => passthrough
+                .get_or_insert_with(|| (Arc::new(PassthroughInner::default()), None))
+                .0
+                .clone(),
+            SessionState::Idle { passthrough } => passthrough.get_or_insert_default().clone(),
+        })
+    }
+
+    fn ensure_passthrough_camera_resources(&mut self) -> Result<(), XrErr> {
+        let (size, needs_camera) = match &self.state {
+            SessionState::Running {
+                size, passthrough, ..
+            } => (*size, passthrough.as_ref().is_none_or(|(_, camera)| camera.is_none())),
+            SessionState::Idle { .. } => return Err(XrErr::ERROR_SESSION_NOT_RUNNING),
+        };
+
+        if needs_camera {
+            if Instant::now() < self.passthrough_retry_after {
+                return Err(XrErr::ERROR_RUNTIME_FAILURE);
+            }
+            let camera = self
+                .create_camera_resources(
+                    Self::camera_config_for_source(),
+                    PassthroughInner::splash(),
+                    size,
+                )
+                .inspect_err(|_| {
+                    self.passthrough_retry_after = Instant::now() + Duration::from_secs(1);
+                })?;
+            if let SessionState::Running {
+                passthrough: Some((_, camera_slot)),
+                ..
+            } = &mut self.state
+            {
+                *camera_slot = Some(camera);
+            } else {
+                return Err(XrErr::ERROR_RUNTIME_FAILURE);
+            }
+        }
+
+        if let SessionState::Running {
+            passthrough: Some((_, Some(camera))),
+            ..
+        } = &mut self.state
+        {
+            camera.camera.resume().map_err(|error| {
+                warn!("Failed to resume passthrough camera: {error:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?;
+        }
+        Ok(())
+    }
+
+    fn pause_passthrough_camera_resources(&mut self) {
+        if let SessionState::Running {
+            passthrough: Some((_, Some(camera))),
+            ..
+        } = &mut self.state
+        {
+            // Redundant pause requests are supported by CameraThread.
+            if let Err(error) = camera.camera.pause() {
+                debug!("Passthrough camera could not pause: {error:#}");
+            }
+        }
+    }
+    /// The API layer acquires its own swapchain image at xrBeginFrame. A
+    /// frame without passthrough must release it too: otherwise it can stay
+    /// acquired indefinitely when the dashboard toggle is off.
+    fn release_unused_image(&mut self) {
+        if let SessionState::Running {
+            image_index, swapchain, ..
+        } = &mut self.state
+        {
+            if image_index.is_some() {
+                match swapchain.release_image() {
+                    Ok(()) => *image_index = None,
+                    Err(error) => warn!("Could not release unused passthrough swapchain image: {error:#}"),
+                }
+            }
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(&self.state, SessionState::Running { .. })
+    }
+    fn begin(
+        &mut self,
+        session: &openxr::Session<openxr::Vulkan>,
+        view_type: openxr::ViewConfigurationType,
+    ) -> Result<(), XrErr> {
+        match &self.state {
+            SessionState::Running { .. } => Err(XrErr::ERROR_SESSION_RUNNING),
+            SessionState::Idle { passthrough } => {
+                let instance = session.instance();
+                let cfgs =
+                    instance.enumerate_view_configuration_views(self.system_id, view_type)?;
+                if cfgs.len() != 1 && cfgs.len() != 2 {
+                    error!("unsupported view count? {}", cfgs.len());
+                }
+                let width = cfgs[0]
+                    .recommended_image_rect_width
+                    .max(cfgs[1].recommended_image_rect_width);
+                let height = cfgs[0]
+                    .recommended_image_rect_height
+                    .max(cfgs[1].recommended_image_rect_height);
+                let size = UVec2::new(width, height);
+                // Keep the app-owned passthrough handle, but only allocate its
+                // camera when xrEndFrame submits CompositionLayerPassthroughHTC.
+                let passthrough = passthrough.as_ref().map(|p| (p.clone(), None));
+                let formats = session
+                    .enumerate_swapchain_formats()?
+                    .into_iter()
+                    .map(|f| vulkano::format::Format::try_from(ash::vk::Format::from_raw(f as i32)))
+                    .collect::<Result<HashSet<_>, _>>()
+                    .map_err(|()| {
+                        warn!("Invalid swapchain formats");
+                        XrErr::ERROR_RUNTIME_FAILURE
+                    })?;
+                const PREFERRED_FORMATS: [vulkano::format::Format; 4] = [
+                    vulkano::format::Format::R8G8B8A8_UNORM,
+                    vulkano::format::Format::B8G8R8A8_UNORM,
+                    vulkano::format::Format::R8G8B8A8_SRGB,
+                    vulkano::format::Format::B8G8R8A8_SRGB,
+                ];
+
+                let Some(format) = PREFERRED_FORMATS
+                    .iter()
+                    .find(|f| formats.contains(f))
+                    .copied()
+                else {
+                    warn!("No suitable format found for swapchain");
+                    return Err(XrErr::ERROR_RUNTIME_FAILURE);
+                };
+
+                let swapchain = session.create_swapchain(&SwapchainCreateInfo {
+                    array_size: 1,
+                    face_count: 1,
+                    format: format as u32,
+                    mip_count: 1,
+                    sample_count: cfgs[0].recommended_swapchain_sample_count,
+                    usage_flags: SwapchainUsageFlags::COLOR_ATTACHMENT
+                        | SwapchainUsageFlags::TRANSFER_DST,
+                    create_flags: SwapchainCreateFlags::EMPTY,
+                    width: width * 2,
+                    height,
+                })?;
+                let images = swapchain
+                    .enumerate_images()?
+                    .into_iter()
+                    .map(|raw_img| unsafe {
+                        Ok::<_, XrErr>(Arc::new(
+                            vulkano::image::sys::RawImage::from_handle_borrowed(
+                                &self.device,
+                                ash::vk::Image::from_raw(raw_img),
+                                &ImageCreateInfo {
+                                    format,
+                                    extent: [width * 2, height, 1],
+                                    array_layers: 1,
+                                    mip_levels: 1,
+                                    usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_DST,
+                                    ..Default::default()
+                                },
+                            )
+                            .map_err(|e| {
+                                warn!("Failed to wrap image {e:#}");
+                                XrErr::ERROR_RUNTIME_FAILURE
+                            })?
+                            .assume_bound(),
+                        ))
+                    })
+                    .collect::<Result<_, _>>()?;
+                self.state = SessionState::Running {
+                    view_type,
+                    passthrough,
+                    image_index: None,
+                    swapchain,
+                    images,
+                    size,
+                };
+                Ok(())
+            }
+        }
+    }
+    /// # Panic
+    ///
+    /// panics if session is not running.
+    fn end(&mut self) {
+        self.state = match &self.state {
+            SessionState::Idle { .. } => {
+                panic!("session not running")
+            }
+            SessionState::Running { passthrough, .. } => SessionState::Idle {
+                passthrough: passthrough.as_ref().map(|(p, _)| p.clone()),
+            },
+        };
+    }
+}
+#[derive(Default)]
+pub struct SessionData {
+    inner: Option<SessionDataInner>,
+}
+
+struct FrameEndInfo<'a> {
+    display_time: openxr::Time,
+    environment_blend_mode: openxr::EnvironmentBlendMode,
+    layers: &'a [Option<&'a openxr::sys::CompositionLayerBaseHeader>],
+}
+
+impl FrameEndInfo<'_> {
+    unsafe fn from_raw(info: &openxr::sys::FrameEndInfo) -> Self {
+        Self {
+            display_time: info.display_time,
+            environment_blend_mode: info.environment_blend_mode,
+            layers: unsafe {
+                std::slice::from_raw_parts(
+                    // Safety: Option<&T> and *const T are bitwise identical.
+                    info.layers as *const Option<&openxr::sys::CompositionLayerBaseHeader>,
+                    info.layer_count as _,
+                )
+            },
+        }
+    }
+    fn as_raw(&self) -> openxr::sys::FrameEndInfo {
+        openxr::sys::FrameEndInfo {
+            ty: openxr::sys::FrameEndInfo::TYPE,
+            next: std::ptr::null_mut(),
+            display_time: self.display_time,
+            environment_blend_mode: self.environment_blend_mode,
+            layer_count: self.layers.len() as _,
+            layers: self.layers.as_ptr() as *const _,
+        }
+    }
+}
+
+impl SessionData {
+    unsafe fn submit_without_passthrough(
+        session: &quark::types::AnySession,
+        instance: &openxr::Instance,
+        info: &FrameEndInfo<'_>,
+    ) -> Result<(), XrErr> {
+        let layers = info
+            .layers
+            .iter()
+            .copied()
+            .filter(|layer| {
+                layer.is_none_or(|layer| {
+                    layer.ty != openxr::sys::CompositionLayerPassthroughHTC::TYPE
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut raw_info = info.as_raw();
+        raw_info.layer_count = layers.len() as _;
+        raw_info.layers = layers.as_ptr() as *const _;
+        if raw_info.environment_blend_mode == EnvironmentBlendMode::ALPHA_BLEND {
+            raw_info.environment_blend_mode = EnvironmentBlendMode::OPAQUE;
+        }
+        xrcvt(unsafe { (instance.fp().end_frame)(session.as_handle(), &raw_info) })
+    }
+
+    unsafe fn end_frame(
+        &mut self,
+        session: &quark::types::AnySession,
+        instance: &openxr::Instance,
+        info: &FrameEndInfo<'_>,
+    ) -> Result<(), XrErr> {
+        for (i, l) in info.layers.iter().enumerate() {
+            if let Some(l) = l {
+                trace!("[{i}] = {:?}", l.ty);
+            } else {
+                trace!("[{i}] = <empty>");
+            }
+        }
+        let Some(data) = &mut self.inner else {
+            // We are not wrapping this session, passed it through.
+            debug!("Unhandled session");
+            return xrcvt(unsafe {
+                (instance.fp().end_frame)(session.as_handle(), &info.as_raw())
+            });
+        };
+        let quark::types::AnySession::Vulkan(xr_vk_session) = session else {
+            unreachable!()
+        };
+
+        let has_passthrough = info
+            .layers
+            .iter()
+            .filter(|l| {
+                l.is_some_and(|l| l.ty == openxr::sys::CompositionLayerPassthroughHTC::TYPE)
+            })
+            .count();
+        if has_passthrough > 1 {
+            warn!("More than one passthrough layer, not supported");
+            return Err(XrErr::ERROR_VALIDATION_FAILURE);
+        }
+        let passthrough_layer = info.layers.iter().find_map(|l| {
+            if let &Some(l) = l
+                && l.ty == openxr::sys::CompositionLayerPassthroughHTC::TYPE
+            {
+                Some(l)
+            } else {
+                None
+            }
+        });
+        if passthrough_layer.is_none() {
+            data.pause_passthrough_camera_resources();
+            data.release_unused_image();
+            // ALPHA_BLEND without an actual HTC layer is not a request to
+            // activate PSVR2 passthrough. Preserve ordinary frame submission.
+            return unsafe { Self::submit_without_passthrough(session, instance, info) };
+        }
+
+        let passthrough = match data.get_or_add_passthrough() {
+            Ok(passthrough) => passthrough,
+            Err(error) => {
+                debug!(
+                    "Passthrough camera is unavailable ({error:?}); submitting frame without it"
+                );
+                data.release_unused_image();
+                return unsafe { Self::submit_without_passthrough(session, instance, info) };
+            }
+        };
+        if let Some(layer) = passthrough_layer {
+            // SAFETY: we checked the type is CompositionLayerPassthroughHTC::TYPE
+            let layer: &openxr::sys::CompositionLayerPassthroughHTC =
+                unsafe { &*(layer as *const openxr::sys::CompositionLayerBaseHeader).cast() };
+            let obj = layer.passthrough.registered_with_hook()?;
+            let data = obj.hook();
+            if !Arc::ptr_eq(&passthrough, &data.inner) {
+                warn!("app supplied passthrough object is invalid");
+                return Err(XrErr::ERROR_VALIDATION_FAILURE);
+            }
+        }
+
+        if let Err(error) = data.ensure_passthrough_camera_resources() {
+            debug!("Passthrough camera unavailable ({error:?}); submitting without it");
+            data.release_unused_image();
+            return unsafe { Self::submit_without_passthrough(session, instance, info) };
+        }
+        let SessionState::Running {
+            image_index,
+            view_type,
+            passthrough,
+            images,
+            swapchain,
+            size,
+            ..
+        } = &mut data.state
+        else {
+            return Err(XrErr::ERROR_SESSION_NOT_RUNNING);
+        };
+        let camera = passthrough
+            .as_mut()
+            .and_then(|(_, camera)| camera.as_mut())
+            .ok_or(XrErr::ERROR_RUNTIME_FAILURE)?;
+        let camera_frame = camera.camera.frame();
+
+        let (view_state_flags, view_locations) =
+            xr_vk_session.locate_views(*view_type, info.display_time, &data.space)?;
+        if !view_state_flags
+            .contains(ViewStateFlags::POSITION_VALID | ViewStateFlags::ORIENTATION_VALID)
+            || image_index.is_none()
+        {
+            if image_index.is_none() {
+                warn!("end_frame called without begin_frame");
+            } else {
+                debug!("Pose or orientation invalid {view_state_flags:?}, skip passthrough layer");
+                // Don't retain an acquired image when the tracking pose is invalid.
+                // The next frame may have a valid pose and must be able to acquire.
+                swapchain.release_image()?;
+                *image_index = None;
+            }
+            return unsafe { Self::submit_without_passthrough(session, instance, info) };
+        }
+        let capture_view_locations = if psvr2_reprojection_enabled() {
+            camera_frame
+                .capture_timestamp_ns
+                .filter(|_| {
+                    camera_frame
+                        .capture_time
+                        .is_some_and(|capture_time| capture_time.elapsed().as_millis() <= 1_000)
+                })
+                .and_then(|timestamp_ns| {
+                    let corrected_timestamp_ns =
+                        timestamp_ns.saturating_sub(psvr2_camera_latency_offset_ns());
+                    let capture_time = openxr::Time::from_nanos(corrected_timestamp_ns as i64);
+                    xr_vk_session
+                        .locate_views(*view_type, capture_time, &data.space)
+                        .ok()
+                })
+                .filter(|(flags, views)| {
+                    views.len() == 2
+                        && flags.contains(
+                            ViewStateFlags::POSITION_VALID | ViewStateFlags::ORIENTATION_VALID,
+                        )
+                })
+                .map(|(_, views)| views)
+        } else {
+            None
+        };
+        if capture_view_locations.is_some()
+            && !PSVR2_REPROJECTION_LOGGED.swap(true, Ordering::Relaxed)
+        {
+            let age_ms = camera_frame
+                .capture_time
+                .map(|capture_time| capture_time.elapsed().as_secs_f64() * 1_000.0)
+                .unwrap_or_default();
+            log::info!(
+                "PSVR2 capture-time reprojection active: frame age {:.1}ms, offset {:.1}ms",
+                age_ms,
+                psvr2_camera_latency_offset_ns() as f64 / 1_000_000.0
+            );
+        }
+        let passthrough_view_locations = capture_view_locations
+            .as_deref()
+            .unwrap_or(view_locations.as_slice());
+        let image_index = image_index.take().unwrap();
+        camera.pp.maybe_postprocess(&camera_frame).map_err(|e| {
+            warn!("Failed to postprocess camera frame {e:#}");
+            XrErr::ERROR_RUNTIME_FAILURE
+        })?;
+        let (camera_image, fut) = camera.pp.image();
+        let camera_extent = camera.pp.image_extent();
+        camera.blit_futures.resize_with(images.len(), || None);
+        let blit_slot = &mut camera.blit_futures[image_index as usize];
+        let can_blit = if let Some(previous) = blit_slot.as_mut() {
+            previous.cleanup_finished();
+            previous.is_signaled().map_err(|e| {
+                warn!("Failed to query camera blit fence {e:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?
+        } else {
+            true
+        };
+        if can_blit {
+            *blit_slot = None;
+            let mut cmdbuf = AutoCommandBufferBuilder::primary(
+                data.cmdbuf_allocator.clone(),
+                data.queue.queue_family_index(),
+                CommandBufferUsage::OneTimeSubmit,
+            )
+            .map_err(|e| {
+                warn!("Failed to create command buffer {e:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?;
+            cmdbuf
+                .blit_image(BlitImageInfo {
+                    src_image: camera_image.clone(),
+                    dst_image: images[image_index as usize].clone(),
+                    regions: smallvec![ImageBlit {
+                        src_subresource: camera_image.subresource_layers(),
+                        src_offsets: [[0, 0, 0], [camera_extent[0], camera_extent[1], 1]],
+                        dst_subresource: images[image_index as usize].subresource_layers(),
+                        dst_offsets: [[0, 0, 0], [size.x * 2, size.y, 1]],
+                        ..Default::default()
+                    }],
+                    ..BlitImageInfo::new(camera_image.clone(), images[image_index as usize].clone())
+                })
+                .map_err(|e| {
+                    warn!("Failed to blit image {e:#}");
+                    XrErr::ERROR_RUNTIME_FAILURE
+                })?;
+            let cmdbuf = cmdbuf.build().map_err(|e| {
+                warn!("Failed to build command buffer {e:#}");
+                XrErr::ERROR_RUNTIME_FAILURE
+            })?;
+            *blit_slot = Some(Arc::new(
+                fut.then_execute(data.queue.clone(), cmdbuf)
+                    .map_err(|e| {
+                        warn!("Failed to execute command buffer {e:#}");
+                        XrErr::ERROR_RUNTIME_FAILURE
+                    })?
+                    .boxed_send_sync()
+                    .then_signal_fence_and_flush()
+                    .map_err(|e| {
+                        warn!("Failed to flush command buffer {e:#}");
+                        XrErr::ERROR_RUNTIME_FAILURE
+                    })?,
+            ));
+        }
+        assert_eq!(view_locations.len(), 2);
+        swapchain.release_image()?;
+        log::trace!("{:?}", view_locations[0].fov);
+        log::trace!("{:?}", view_locations[1].fov);
+        log::trace!("{:?}", view_locations[0].pose);
+        log::trace!("{:?}", view_locations[1].pose);
+        let passthrough_fov = camera.pp.psvr2_projection_fov();
+        let projection_fov = |eye: usize| {
+            passthrough_fov
+                .map(|fov| openxr::Fovf {
+                    angle_left: fov[eye][0],
+                    angle_right: fov[eye][1],
+                    angle_up: fov[eye][2],
+                    angle_down: fov[eye][3],
+                })
+                .unwrap_or(view_locations[eye].fov)
+        };
+        let views = [
+            openxr::CompositionLayerProjectionView::new()
+                .sub_image(
+                    SwapchainSubImage::new()
+                        .swapchain(swapchain)
+                        .image_rect(Rect2Di {
+                            offset: Offset2Di { x: 0, y: 0 },
+                            extent: Extent2Di {
+                                width: size.x as _,
+                                height: size.y as _,
+                            },
+                        }),
+                )
+                .pose(passthrough_view_locations[0].pose)
+                .fov(projection_fov(0)),
+            openxr::CompositionLayerProjectionView::new()
+                .sub_image(
+                    SwapchainSubImage::new()
+                        .swapchain(swapchain)
+                        .image_rect(Rect2Di {
+                            offset: Offset2Di {
+                                x: size.x as _,
+                                y: 0,
+                            },
+                            extent: Extent2Di {
+                                width: size.x as _,
+                                height: size.y as _,
+                            },
+                        }),
+                )
+                .pose(passthrough_view_locations[1].pose)
+                .fov(projection_fov(1)),
+        ];
+
+        let replaced_passthrough_layer = openxr::CompositionLayerProjection::new()
+            .space(&data.space)
+            .layer_flags(CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
+            .views(&views);
+        let new_layer = unsafe {
+            std::mem::transmute::<
+                Option<&openxr::sys::CompositionLayerProjection>,
+                Option<&openxr::sys::CompositionLayerBaseHeader>,
+            >(Some(replaced_passthrough_layer.as_raw()))
+        };
+        let pos = info.layers.iter().position(|l| {
+            l.is_some_and(|l| l.ty == openxr::sys::CompositionLayerPassthroughHTC::TYPE)
+        });
+        let Some(pos) = pos else {
+            // Defensive guard: no real HTC layer means no synthetic camera layer.
+            return unsafe { Self::submit_without_passthrough(session, instance, info) };
+        };
+        let mut new_layers = info.layers.to_vec();
+        new_layers[pos] = new_layer;
+        let mut info2 = info.as_raw();
+        if info2.environment_blend_mode == EnvironmentBlendMode::ALPHA_BLEND {
+            info2.environment_blend_mode = EnvironmentBlendMode::OPAQUE;
+        }
+        info2.layers = new_layers.as_ptr() as *const _;
+        xrcvt(unsafe { (instance.fp().end_frame)(session.as_handle(), &info2) })
+    }
+
+    /// Returns the passthrough object if one is already attached. Otherwise try to create one.
+    /// Returns `Ok(None)` if the current session is not supported.
+    pub(super) fn maybe_get_or_add_passthrough(
+        &mut self,
+    ) -> Result<Option<Arc<PassthroughInner>>, XrErr> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Ok(None);
+        };
+        Ok(Some(inner.get_or_add_passthrough()?))
+    }
+}
+
+impl quark::Hook for SessionData {
+    type Target = openxr::sys::Session;
+    type Factory = quark::FactoryOf<Self>;
+    fn on_create(
+        session: &AnySession,
+        create_info: quark::types::SessionCreateInfo,
+    ) -> XrResult<Self> {
+        debug!("on_create(): OpenXR session");
+        // Do we have vulkan?
+        let AnySession::Vulkan(xr_vk_session) = session else {
+            warn!("Not a vulkan session, don't know how to handle it");
+            return Ok(Self::default());
+        };
+        let gb = create_info.graphics_binding.unwrap();
+        let quark::types::GraphicsBinding::Vulkan(gb) = gb else {
+            warn!("Session type is vulkan, but no graphics binding offered");
+            return Err(XrErr::ERROR_VALIDATION_FAILURE);
+        };
+        let instance = xr_vk_session
+            .instance()
+            .as_handle()
+            .registered_with_hook()?;
+        let api_version = instance
+            .hook()
+            .instance_api_version()
+            .get(&(gb.instance as u64));
+        let api_version = if let Some(v) = api_version {
+            *v
+        } else {
+            let req = xr_vk_session
+                .instance()
+                .graphics_requirements::<openxr::Vulkan>(create_info.system_id)?;
+            // This vulkan instance wasn't created via `xrCreateVulkanInstanceKHR`, we have to
+            // assume minimum supported api version.
+            (req.min_api_version_supported.into_raw() as u32).into()
+        };
+        log::info!("Vulkan API version: {api_version}");
+        let enabled_vk_instance_extensions = InstanceExtensions {
+            khr_external_memory_capabilities: true,
+            khr_get_physical_device_properties2: true,
+            khr_xcb_surface: true,
+            ..Default::default()
+        };
+
+        let vk_create_info = vulkano::instance::InstanceCreateInfo {
+            enabled_extensions: &enabled_vk_instance_extensions,
+            max_api_version: Some(api_version),
+            ..Default::default()
+        };
+        let vk_instance = unsafe {
+            vulkano::instance::Instance::from_handle_borrowed(
+                &super::VULKAN_LIBRARY,
+                ash::vk::Handle::from_raw(gb.instance as usize as u64),
+                &vk_create_info,
+            )
+        };
+        let physical_device = match unsafe {
+            vulkano::device::physical::PhysicalDevice::from_handle(
+                &vk_instance,
+                ash::vk::Handle::from_raw(gb.physical_device as usize as u64),
+            )
+        } {
+            Ok(pd) => pd,
+            Err(e) => {
+                warn!("Failed to wrap vulkan physical device {e}");
+                return Ok(Self::default());
+            }
+        };
+        let queues = vec![0.0; gb.queue_index as usize + 1];
+        let enabled_vk_device_extensions = DeviceExtensions {
+            khr_copy_commands2: true,
+            ..Default::default()
+        };
+        let vk_create_info = vulkano::device::DeviceCreateInfo {
+            queue_create_infos: &[QueueCreateInfo {
+                queue_family_index: gb.queue_family_index,
+                queues: &queues,
+                ..Default::default()
+            }],
+            enabled_extensions: &enabled_vk_device_extensions,
+            ..Default::default()
+        };
+        let device = unsafe {
+            vulkano::device::Device::from_handle_borrowed(
+                &physical_device,
+                ash::vk::Handle::from_raw(gb.device as usize as u64),
+                &vk_create_info,
+            )
+        };
+        let queue = unsafe {
+            let mut queue = ash::vk::Queue::null();
+            (device.fns().v1_0.get_device_queue)(
+                device.handle(),
+                gb.queue_family_index,
+                gb.queue_index,
+                &mut queue,
+            );
+            vulkano::device::Queue::from_handle(
+                &device,
+                queue,
+                &DeviceQueueInfo {
+                    queue_family_index: gb.queue_family_index,
+                    queue_index: gb.queue_index,
+                    ..Default::default()
+                },
+                Arc::new(DefaultQueueMutex::new()),
+            )
+        };
+
+        let allocator = Arc::new(StandardMemoryAllocator::new(&device, &Default::default()));
+        let cmdbuf_allocator = Arc::new(StandardCommandBufferAllocator::new(
+            &device,
+            &Default::default(),
+        ));
+        let descriptor_set_allocator = Arc::new(StandardDescriptorSetAllocator::new(
+            &device,
+            &Default::default(),
+        ));
+        let space = xr_vk_session
+            .create_reference_space(ReferenceSpaceType::STAGE, openxr::Posef::IDENTITY)?;
+
+        Ok(Self {
+            inner: Some(SessionDataInner {
+                device,
+                queue,
+                state: SessionState::Idle { passthrough: None },
+                space,
+                system_id: create_info.system_id,
+                allocator,
+                cmdbuf_allocator,
+                descriptor_set_allocator,
+                passthrough_retry_after: Instant::now(),
+            }),
+        })
+    }
+}
+
+pub(super) unsafe extern "system" fn begin_session(
+    session: openxr::sys::Session,
+    info: *const openxr::sys::SessionBeginInfo,
+) -> XrErr {
+    debug!("begin session {:#x}", session.into_raw());
+    let mut wrapped_session = try_xr!(session.registered_with_hook_mut());
+    let instance = try_xr!(quark::find_instance(session));
+    let info = &unsafe { *info };
+    let wrapped_instance = try_xr!(instance.registered_with_hook());
+    let (data, wrapped_session) = wrapped_session.both();
+    let Some(data) = &mut data.inner else {
+        // We are not wrapping this session, passed it through.
+        debug!("Unhandled session");
+        return unsafe { (wrapped_instance.get().fp().begin_session)(session, info) };
+    };
+    let quark::types::AnySession::Vulkan(xr_vk_session) = wrapped_session else {
+        unreachable!()
+    };
+    if data.is_running() {
+        return XrErr::ERROR_SESSION_RUNNING;
+    }
+    // Transition first, if `session.begin` failed then the session will still not be running, and
+    // we don't need to do anything.
+    try_xr!(xr_vk_session.begin(info.primary_view_configuration_type));
+    try_xr!(data.begin(xr_vk_session, info.primary_view_configuration_type));
+    XrErr::SUCCESS
+}
+
+pub(super) unsafe extern "system" fn end_session(raw_session: openxr::sys::Session) -> XrErr {
+    debug!("end session {:#x}", raw_session.into_raw());
+    let instance = try_xr!(quark::find_instance(raw_session));
+    let mut session = try_xr!(raw_session.registered_with_hook_mut());
+    let (data, session) = session.both();
+    let Some(data) = &mut data.inner else {
+        // We are not wrapping this session, passed it through.
+        debug!("Unhandled session, like passthrough extension wasn't enabled");
+        return unsafe { (try_xr!(instance.registered()).fp().end_session)(raw_session) };
+    };
+    if !data.is_running() {
+        return XrErr::ERROR_SESSION_NOT_RUNNING;
+    }
+    try_xr!(session.end());
+    data.end();
+    XrErr::SUCCESS
+}
+
+pub(super) unsafe extern "system" fn begin_frame(
+    raw_session: openxr::sys::Session,
+    info: *mut openxr::sys::FrameBeginInfo,
+) -> XrErr {
+    trace!("begin frame {:#x} before", raw_session.into_raw());
+    let instance = try_xr!(quark::find_instance(raw_session));
+    // Lock the registry entry for the xrSession. this is because xrBeginFrame might unblock
+    // a currently blocked xrWaitFrame. Our override for xrWaitFrame will acquire the xrSession
+    // from the registry to update `should_render`. We want to make sure it will only get the lock
+    // after we have set `should_render` to None.
+    let mut session = try_xr!(raw_session.registered_with_hook_mut());
+    let ret = unsafe { (try_xr!(instance.registered()).fp().begin_frame)(raw_session, info) };
+    if ret != XrErr::SUCCESS {
+        return ret;
+    }
+    trace!("begin frame {:#x} after", raw_session.into_raw());
+    let data = session.hook();
+    let Some(data) = &mut data.inner else {
+        // We are not wrapping this session, passed it through.
+        debug!("Unhandled session");
+        return XrErr::SUCCESS;
+    };
+    let SessionState::Running {
+        image_index,
+        swapchain,
+        ..
+    } = &mut data.state
+    else {
+        return XrErr::ERROR_SESSION_NOT_RUNNING;
+    };
+    if image_index.is_some() {
+        // App might called 2 begin frame in a row, or maybe its last end_frame doesn't have
+        // a passthrough layer, etc. we can use the image we alredy have.
+        return XrErr::SUCCESS;
+    }
+    *image_index = Some(try_xr!(swapchain.acquire_image()));
+    try_xr!(swapchain.wait_image(openxr::Duration::INFINITE));
+    XrErr::SUCCESS
+}
+
+pub(super) unsafe extern "system" fn end_frame(
+    raw_session: openxr::sys::Session,
+    info: *const openxr::sys::FrameEndInfo,
+) -> XrErr {
+    debug!("end frame {:#x}", raw_session.into_raw());
+    let instance = try_xr!(quark::find_instance(raw_session));
+    let instance = try_xr!(instance.registered());
+    let mut session = try_xr!(raw_session.registered_with_hook_mut());
+    let info = unsafe { FrameEndInfo::from_raw(&*info) };
+    let (data, session) = session.both();
+    try_xr!(unsafe { data.end_frame(session, &instance, &info) });
+    XrErr::SUCCESS
+}
+
+pub(super) unsafe extern "system" fn wait_frame(
+    raw_session: openxr::sys::Session,
+    wait_info: *const openxr::sys::FrameWaitInfo,
+    frame_state: *mut openxr::sys::FrameState,
+) -> XrErr {
+    trace!("wait frame {:#x}, before", raw_session.into_raw());
+    let fp = {
+        // Can't keep the `registered` high-level instance object, because it
+        // locks the object registry. but `xrWaitFrame` must be callable from any thread, while
+        // `Begin/EndFrame` might be called concurrently from other threads, which needs this
+        // registry entry lock too, and `xrWaitFrame` might enter into wait.
+        let instance = try_xr!(quark::find_instance(raw_session));
+        try_xr!(instance.registered()).fp().wait_frame
+    };
+
+    // We didn't keep the frame waiter given by openxr crate, just call the raw function.
+    unsafe { (fp)(raw_session, wait_info, frame_state) }
+
+    // We don't check if `should_render` here. Because we need to be prepared to deal with a
+    // misbehaving application that submits frames dispite `should_render` being false.
+}

@@ -220,11 +220,13 @@ struct pssense_device
 
 		uint32_t imu_ticks_last;
 		uint64_t imu_ticks_total;
+		bool imu_ticks_initialized;
 
 		timepoint_ns latest_device_time_ns;
 
 		uint32_t device_ticks_last;
 		uint64_t device_ticks_total;
+		bool device_ticks_initialized;
 
 		uint32_t last_sent_host_timestamp_us;
 
@@ -426,7 +428,7 @@ pssense_read_packet_data(struct pssense_device *pssense, uint8_t *buffer, size_t
 	// Skip this check if we haven't flushed all the compat mode packets yet, since they're shorter.
 	if (check_size && ret != (int)size) {
 		PSSENSE_ERROR(pssense, "Unexpected HID packet size %i (expected %zu)", ret, size);
-		return -EIO;
+		return -EMSGSIZE;
 	}
 
 	return ret;
@@ -460,6 +462,19 @@ pssense_update_fusion(struct pssense_device *pssense)
 	                        pssense->timing.latest_imu_time_ns);
 }
 
+/* Unwrap a 32-bit device clock. The first sample establishes its epoch;
+ * later jumps larger than half the range are treated as out of order. */
+static bool
+pssense_clock_step(uint32_t current, uint32_t previous, bool initialized, uint32_t *out_delta)
+{
+	uint32_t delta = initialized ? current - previous : current;
+	if (initialized && delta > INT32_MAX) {
+		return false;
+	}
+	*out_delta = delta;
+	return true;
+}
+
 static bool
 pssense_handle_read(struct pssense_device *pssense)
 {
@@ -472,8 +487,8 @@ pssense_handle_read(struct pssense_device *pssense)
 	// Get the receive time as close to the packet read as possible
 	timepoint_ns recv_time_ns = os_monotonic_get_ns();
 
-	if (ret == -EAGAIN) {
-		// No data yet, not an error
+	if (ret == -EAGAIN || ret == -EMSGSIZE) {
+		// No data or a malformed report: keep the controller thread running.
 		return true;
 	}
 
@@ -489,7 +504,7 @@ pssense_handle_read(struct pssense_device *pssense)
 
 	if (data.report_id != INPUT_REPORT_ID) {
 		PSSENSE_WARN(pssense, "Unrecognized HID report id %u", data.report_id);
-		return false;
+		return true;
 	}
 
 	// Verify the CRC of the packet
@@ -498,13 +513,10 @@ pssense_handle_read(struct pssense_device *pssense)
 	crc = crc32_le(crc, (uint8_t *)&data, sizeof(struct pssense_input_report) - 4);
 	if (crc != expected_crc) {
 		PSSENSE_WARN(pssense, "CRC mismatch; skipping input. Expected %08X but got %08X", expected_crc, crc);
-		return false;
+		return true;
 	}
 
 	uint32_t seq_no = __le32_to_cpu(data.seq_no);
-	if (input.seq_no != 0 && seq_no != input.seq_no + 1) {
-		PSSENSE_WARN(pssense, "Missed seq no %u. Previous was %u", seq_no, input.seq_no);
-	}
 	input.seq_no = seq_no;
 
 	// Update input state
@@ -538,36 +550,37 @@ pssense_handle_read(struct pssense_device *pssense)
 		input.thumbstick_click = (data.buttons[1] & 8) != 0;
 	}
 
-	// Update IMU data
+	// Unwrap both 32-bit clocks under the same lock used by readers. Reject
+	// backwards/out-of-order reports instead of turning them into huge jumps.
+	os_thread_helper_lock(&pssense->controller_thread);
+	if (pssense->state.timestamp_ns != 0 && seq_no != pssense->state.seq_no + 1u) {
+		PSSENSE_WARN(pssense, "Missed seq no %u. Previous was %u", seq_no, pssense->state.seq_no);
+	}
 	uint32_t imu_ticks = __le32_to_cpu(data.imu_ticks);
-	int64_t imu_ticks_delta = imu_ticks - pssense->timing.imu_ticks_last;
-	if (imu_ticks_delta >= 0) {
-		pssense->timing.imu_ticks_total += imu_ticks_delta;
-		pssense->timing.imu_ticks_last = imu_ticks;
-
-		pssense->timing.latest_imu_time_ns = IMU_TICKS_TO_NS(pssense->timing.imu_ticks_total);
-
-		input.gyro_raw.x = (int16_t)__le16_to_cpu(data.gyro[0]);
-		input.gyro_raw.y = (int16_t)__le16_to_cpu(data.gyro[1]);
-		input.gyro_raw.z = (int16_t)__le16_to_cpu(data.gyro[2]);
-
-		input.accel_raw.x = (int16_t)__le16_to_cpu(data.accel[0]);
-		input.accel_raw.y = (int16_t)__le16_to_cpu(data.accel[1]);
-		input.accel_raw.z = (int16_t)__le16_to_cpu(data.accel[2]);
-	} else {
-		PSSENSE_WARN(pssense, "Time went backwards. Check your play area for black holes.");
-	}
-
 	uint32_t device_ticks = __le32_to_cpu(data.device_timestamp_ticks);
-	int64_t device_ticks_delta = device_ticks - pssense->timing.device_ticks_last;
-	if (device_ticks_delta >= 0) {
-		pssense->timing.device_ticks_total += device_ticks_delta;
-		pssense->timing.device_ticks_last = device_ticks;
-
-		pssense->timing.latest_device_time_ns = IMU_TICKS_TO_NS(pssense->timing.device_ticks_total);
-	} else {
-		PSSENSE_WARN(pssense, "Device time went backwards. Check your play area for black holes.");
+	uint32_t imu_delta, device_delta;
+	if (!pssense_clock_step(imu_ticks, pssense->timing.imu_ticks_last,
+	                        pssense->timing.imu_ticks_initialized, &imu_delta) ||
+	    !pssense_clock_step(device_ticks, pssense->timing.device_ticks_last,
+	                        pssense->timing.device_ticks_initialized, &device_delta)) {
+		os_thread_helper_unlock(&pssense->controller_thread);
+		PSSENSE_WARN(pssense, "Skipping controller report with backwards device timestamp");
+		return true;
 	}
+	pssense->timing.imu_ticks_initialized = true;
+	pssense->timing.device_ticks_initialized = true;
+	pssense->timing.imu_ticks_total += imu_delta;
+	pssense->timing.device_ticks_total += device_delta;
+	pssense->timing.imu_ticks_last = imu_ticks;
+	pssense->timing.device_ticks_last = device_ticks;
+	pssense->timing.latest_imu_time_ns = IMU_TICKS_TO_NS(pssense->timing.imu_ticks_total);
+	pssense->timing.latest_device_time_ns = IMU_TICKS_TO_NS(pssense->timing.device_ticks_total);
+	input.gyro_raw.x = (int16_t)__le16_to_cpu(data.gyro[0]);
+	input.gyro_raw.y = (int16_t)__le16_to_cpu(data.gyro[1]);
+	input.gyro_raw.z = (int16_t)__le16_to_cpu(data.gyro[2]);
+	input.accel_raw.x = (int16_t)__le16_to_cpu(data.accel[0]);
+	input.accel_raw.y = (int16_t)__le16_to_cpu(data.accel[1]);
+	input.accel_raw.z = (int16_t)__le16_to_cpu(data.accel[2]);
 
 	// Battery state is upper 4 bits
 	uint8_t battery_state = data.battery_state >> 4;
@@ -609,8 +622,6 @@ pssense_handle_read(struct pssense_device *pssense)
 		input.battery_charging = charging;
 		input.battery_charge_percent = battery_percent;
 	}
-
-	os_thread_helper_lock(&pssense->controller_thread);
 
 	// Mark the LED sync refinement sample as applied
 	uint32_t latest_host_send_time = __le32_to_cpu(data.host_timestamp);
@@ -723,6 +734,42 @@ pssense_send_output_report_locked(struct pssense_device *pssense)
 	return 0;
 }
 
+/* Called with controller_thread locked when the I/O loop can no longer update state. */
+static void
+pssense_invalidate_input_locked(struct pssense_device *pssense)
+{
+	pssense->timing.has_clock_offset = false;
+	pssense->state = (struct pssense_input_state){.timestamp_ns = os_monotonic_get_ns()};
+}
+
+static bool
+pssense_wait_for_input_mode(struct pssense_device *pssense)
+{
+	union {
+		uint8_t buffer[sizeof(struct pssense_input_report)];
+		struct pssense_input_report report;
+	} data;
+
+	// The Sense controller starts in compat mode with a different HID report ID and format.
+	// We need to discard packets until we get a correct report.
+	while (os_thread_helper_is_running(&pssense->controller_thread)) {
+		int read_result = pssense_read_packet_data(pssense, data.buffer, sizeof(data), false);
+		if (read_result == -EAGAIN) {
+			os_nanosleep(U_TIME_1MS_IN_NS);
+			continue;
+		}
+		if (read_result < 0) {
+			return false;
+		}
+		if (data.report.report_id == INPUT_REPORT_ID) {
+			return true;
+		}
+		PSSENSE_TRACE(pssense, "Discarding compat mode HID report");
+	}
+
+	return false;
+}
+
 static void *
 pssense_run_thread(void *ptr)
 {
@@ -734,16 +781,8 @@ pssense_run_thread(void *ptr)
 	u_linux_try_to_set_realtime_priority_on_thread(pssense->log_level, "PS Sense");
 #endif
 
-	union {
-		uint8_t buffer[sizeof(struct pssense_input_report)];
-		struct pssense_input_report report;
-	} data;
-
-	// The Sense controller starts in compat mode with a different HID report ID and format.
-	// We need to discard packets until we get a correct report.
-	while (pssense_read_packet_data(pssense, data.buffer, sizeof(data), false) &&
-	       data.report.report_id != INPUT_REPORT_ID) {
-		PSSENSE_TRACE(pssense, "Discarding compat mode HID report");
+	if (!pssense_wait_for_input_mode(pssense)) {
+		return NULL;
 	}
 
 	os_thread_helper_lock(&pssense->controller_thread);
@@ -757,7 +796,7 @@ pssense_run_thread(void *ptr)
 	while (os_thread_helper_is_running_locked(&pssense->controller_thread) && result >= 0) {
 		os_thread_helper_unlock(&pssense->controller_thread);
 
-		result = pssense_handle_read(pssense);
+		result = pssense_handle_read(pssense) ? 0 : -EIO;
 
 		if (result >= 0) {
 			timepoint_ns now = os_monotonic_get_ns();
@@ -790,6 +829,8 @@ pssense_run_thread(void *ptr)
 		os_thread_helper_lock(&pssense->controller_thread);
 	}
 
+	/* Invalidate the last pose and release held inputs if the I/O loop exits. */
+	pssense_invalidate_input_locked(pssense);
 	os_thread_helper_unlock(&pssense->controller_thread);
 
 	return NULL;
@@ -831,59 +872,47 @@ pssense_get_calibration_data(struct pssense_device *pssense)
 {
 	uint8_t calibration_data[CALIBRATION_DATA_LENGTH] = {0};
 
-	bool invalid_crc;
-	do {
-		invalid_crc = false;
-
-		// Calibration has to be read in two parts with two feature reads.
+	const int max_attempts = 3;
+	for (int attempt = 0; attempt < max_attempts; attempt++) {
+		bool seen_first = false, seen_second = false, invalid = false;
+		/* The feature may return either half first, but both must be valid. */
 		for (int i = 0; i < 2; i++) {
-			// no need for initialization, we assert whole size is read
 			struct pssense_feature_report report_buffer;
 			int ret = os_hid_get_feature(pssense->hid, CALIBRATION_DATA_FEATURE_REPORT_ID,
 			                             (uint8_t *)&report_buffer, sizeof(report_buffer));
-
-			if (ret < 0) {
-				PSSENSE_ERROR(pssense, "Failed to retrieve calibration report: %d", ret);
+			if (ret < 0 || ret != sizeof(report_buffer)) {
+				PSSENSE_ERROR(pssense, "Failed to read complete calibration report: %d", ret);
 				return false;
 			}
-
-			if (ret != sizeof(report_buffer)) {
-				PSSENSE_ERROR(pssense, "Invalid byte count transferred, expected %zu got %d",
-				              sizeof(report_buffer), ret);
-				return false;
-			}
-
-			switch (report_buffer.part_id) {
-			case CALIBRATION_DATA_PART_ID_1: {
-				memcpy(calibration_data, report_buffer.data, sizeof(report_buffer.data));
-				break;
-			}
-			case CALIBRATION_DATA_PART_ID_2: {
-				memcpy(calibration_data + sizeof(report_buffer.data), report_buffer.data,
-				       sizeof(report_buffer.data));
-				break;
-			}
-			default: {
-				PSSENSE_ERROR(pssense, "Unknown calibration data part ID %u", report_buffer.part_id);
-				return false;
-			}
-			}
-
 			uint32_t crc = crc32_le(0, &FEATURE_REPORT_CRC32_SEED, 1);
 			crc = crc32_le(crc, (uint8_t *)&report_buffer, sizeof(report_buffer) - 4);
 			uint32_t expected_crc = __le32_to_cpu(report_buffer.crc);
-
 			if (crc != expected_crc) {
 				PSSENSE_WARN(pssense, "Invalid feature report CRC. Expected 0x%08X, actual 0x%08X",
 				             expected_crc, crc);
-				invalid_crc = true;
+				invalid = true;
+				continue;
+			}
+			if (report_buffer.part_id == CALIBRATION_DATA_PART_ID_1 && !seen_first) {
+				memcpy(calibration_data, report_buffer.data, sizeof(report_buffer.data));
+				seen_first = true;
+			} else if (report_buffer.part_id == CALIBRATION_DATA_PART_ID_2 && !seen_second) {
+				memcpy(calibration_data + sizeof(report_buffer.data), report_buffer.data,
+				       sizeof(report_buffer.data));
+				seen_second = true;
+			} else {
+				PSSENSE_WARN(pssense, "Duplicate or unknown calibration part ID %u", report_buffer.part_id);
+				invalid = true;
 			}
 		}
-	} while (invalid_crc);
+		if (!invalid && seen_first && seen_second) {
+			/* TODO: Parse calibration data into prefilter. */
+			return true;
+		}
+	}
+	PSSENSE_ERROR(pssense, "Could not retrieve both valid calibration parts after %d attempts", max_attempts);
+	return false;
 
-	// TODO: Parse calibration data into prefiler
-
-	return true;
 }
 
 static uint64_t
@@ -1166,7 +1195,7 @@ pssense_device_update_inputs(struct xrt_device *xdev)
 	// Lock the data.
 	os_thread_helper_lock(&pssense->controller_thread);
 
-	for (uint32_t i = 0; i < (uint32_t)sizeof(enum pssense_input_index); i++) {
+	for (uint32_t i = 0; i < PSSENSE_INPUT_COUNT; i++) {
 		pssense->base.inputs[i].timestamp = (int64_t)pssense->state.timestamp_ns;
 	}
 	pssense->base.inputs[PSSENSE_INDEX_PS_CLICK].value.boolean = pssense->state.ps_click;
@@ -1208,8 +1237,11 @@ set_vibration_output(struct pssense_device *pssense,
 {
 	switch (value->type) {
 	case XRT_OUTPUT_VALUE_TYPE_VIBRATION: {
+		if (!isfinite(value->vibration.amplitude) || !isfinite(value->vibration.frequency)) {
+			return XRT_ERROR_OUTPUT_REQUEST_FAILURE;
+		}
 		*send_vibration = true;
-		*vibration_amplitude = (uint8_t)(value->vibration.amplitude * 255.0f);
+		*vibration_amplitude = (uint8_t)(CLAMP(value->vibration.amplitude, 0.0f, 1.0f) * 255.0f);
 		*vibration_mode = OUTPUT_SETTINGS_VIBRATE_MODE_CLASSIC_RUMBLE;
 
 		if (value->vibration.frequency != XRT_FREQUENCY_UNSPECIFIED) {
@@ -1269,6 +1301,10 @@ pssense_set_output(struct xrt_device *xdev, enum xrt_output_name name, const str
 		break;
 	}
 	case XRT_OUTPUT_NAME_PSSENSE_TRIGGER_FEEDBACK: {
+		if (value->type != XRT_OUTPUT_VALUE_TYPE_FORCE_FEEDBACK ||
+		    value->force_feedback.force_feedback_location_count > ARRAY_SIZE(value->force_feedback.force_feedback)) {
+			return XRT_ERROR_OUTPUT_UNSUPPORTED;
+		}
 		for (uint64_t i = 0; i < value->force_feedback.force_feedback_location_count; i++) {
 			if (value->force_feedback.force_feedback[i].location ==
 			    XRT_FORCE_FEEDBACK_LOCATION_LEFT_INDEX) {
@@ -1292,14 +1328,20 @@ pssense_set_output(struct xrt_device *xdev, enum xrt_output_name name, const str
 	timepoint_ns now = os_monotonic_get_ns();
 
 	os_thread_helper_lock(&pssense->controller_thread);
-	if (send_vibration && (vibration_amplitude != pssense->output.vibration_amplitude ||
-	                       vibration_mode != pssense->output.vibration_mode)) {
+	if (send_vibration) {
+		int64_t duration = value->vibration.duration_ns;
+		if (duration == XRT_MIN_HAPTIC_DURATION) {
+			duration = U_TIME_1MS_IN_NS * 50;
+		}
+		if (duration <= 0) {
+			vibration_amplitude = 0;
+			duration = 0;
+		}
 		pssense->output.send_vibration = true;
 		pssense->output.vibration_amplitude = vibration_amplitude;
 		pssense->output.vibration_mode = vibration_mode;
-		// Some applications (hello_xr has been seen doing this) will set the duration to INT64_MAX, so when
-		// adding directly, it overflows and doesn't work. This prevents that.
-		pssense->output.vibration_end_timestamp_ns = saturating_add_uint64(now, value->vibration.duration_ns);
+		/* Refresh the deadline even when amplitude and mode are unchanged. */
+		pssense->output.vibration_end_timestamp_ns = saturating_add_uint64(now, (uint64_t)duration);
 	}
 
 	if (send_trigger_feedback && trigger_feedback_mode != pssense->output.trigger_feedback_mode) {
@@ -1368,14 +1410,17 @@ pssense_get_battery_status(struct xrt_device *xdev, bool *out_present, bool *out
 {
 	struct pssense_device *pssense = from_device(xdev);
 
+	os_thread_helper_lock(&pssense->controller_thread);
 	if (!pssense->state.battery_state_valid) {
 		*out_present = false;
+		os_thread_helper_unlock(&pssense->controller_thread);
 		return XRT_SUCCESS;
 	}
 
 	*out_present = true;
 	*out_charging = pssense->state.battery_charging;
 	*out_charge = pssense->state.battery_charge_percent;
+	os_thread_helper_unlock(&pssense->controller_thread);
 
 	return XRT_SUCCESS;
 }
@@ -1412,6 +1457,7 @@ pssense_create(struct xrt_prober *xp,
 	    sizeof(product_name));              //
 	if (ret <= 0) {
 		U_LOG_E("Failed to get product name from Bluetooth device!");
+		os_hid_destroy(hid);
 		return NULL;
 	}
 

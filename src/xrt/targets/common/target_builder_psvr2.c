@@ -21,6 +21,12 @@
 #include "target_builder_helpers.h"
 
 #include "psvr2/psvr2_interface.h"
+#include "psvr2/psvr2_lighthouse_sync.h"
+
+#ifdef XRT_BUILD_DRIVER_SOLARXR
+#include "b_system_devices.h"
+#include "solarxr/solarxr_interface.h"
+#endif
 
 #ifdef XRT_BUILD_DRIVER_PSSENSE
 #include "pssense/pssense_interface.h"
@@ -56,10 +62,82 @@ psvr2_builder(struct xrt_builder *xb)
  */
 
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
-DEBUG_GET_ONCE_BOOL_OPTION(steamvr_enable, "STEAMVR_LH_ENABLE", false)
 
 #define PSVR2_ERROR(p, ...) U_LOG_IFL_E(p->log_level, __VA_ARGS__)
 #define PSVR2_DEBUG(p, ...) U_LOG_IFL_D(p->log_level, __VA_ARGS__)
+
+#ifdef XRT_BUILD_DRIVER_SOLARXR
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_solarxr_enable, "PSVR2_SOLARXR_ENABLE", false)
+
+struct psvr2_solarxr_owner
+{
+	void (*next_destroy)(struct xrt_system_devices *);
+	uint32_t first, count;
+};
+
+static void
+psvr2_solarxr_shutdown(struct xrt_system_devices *s)
+{
+	struct b_system_devices *b = b_system_devices(s);
+	struct psvr2_solarxr_owner *owner = b->builder_teardown_data;
+	b->builder_teardown_data = NULL;
+	s->destroy = owner->next_destroy;
+	struct xrt_device **batch = &s->static_xdevs[owner->first];
+	solarxr_device_clear_feeder_devices(batch[0]);
+	if (s->static_roles.body == batch[0]) {
+		s->static_roles.body = NULL;
+	}
+	for (uint32_t n = owner->count; n > 0; --n) {
+		xrt_device_destroy(&batch[n - 1]);
+	}
+	if (s->static_xdev_count == owner->first + owner->count) {
+		s->static_xdev_count = owner->first;
+	}
+	free(owner);
+	s->destroy(s);
+}
+
+static bool
+psvr2_solarxr_append(struct xrt_system_devices *s, struct xrt_device *head)
+{
+	struct b_system_devices *b = b_system_devices(s);
+	const size_t used = s->static_xdev_count;
+	const size_t max = ARRAY_SIZE(s->static_xdevs);
+	if (head == NULL || head->tracking_origin == NULL || s->destroy == NULL ||
+	    b->builder_teardown_data != NULL || s->static_roles.body != NULL ||
+	    used >= max || max - used < 2) {
+		return false;
+	}
+	for (size_t i = 0; i < used; ++i) {
+		if (s->static_xdevs[i] != NULL && s->static_xdevs[i]->supported.body_tracking) {
+			return false;
+		}
+	}
+	struct psvr2_solarxr_owner *owner = calloc(1, sizeof(*owner));
+	if (owner == NULL) {
+		return false;
+	}
+	struct xrt_device *batch[XRT_SYSTEM_MAX_DEVICES] = {0};
+	const uint32_t n = solarxr_device_create_xdevs(head->tracking_origin, batch, (uint32_t)(max - used));
+	if (n < 2 || !solarxr_device_add_feeder_device(batch[0], head)) {
+		for (uint32_t i = n; i > 0; --i) {
+			xrt_device_destroy(&batch[i - 1]);
+		}
+		free(owner);
+		return false;
+	}
+	owner->next_destroy = s->destroy;
+	owner->first = (uint32_t)used;
+	owner->count = n;
+	b->builder_teardown_data = owner;
+	s->destroy = psvr2_solarxr_shutdown;
+	for (uint32_t i = 0; i < n; ++i) {
+		s->static_xdevs[s->static_xdev_count++] = batch[i];
+	}
+	s->static_roles.body = batch[0];
+	return true;
+}
+#endif
 
 static const char *driver_list[] = {
     "psvr2",
@@ -124,6 +202,58 @@ psvr2_estimate_system(struct xrt_builder *xb,
 
 	return XRT_SUCCESS;
 }
+
+#ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+static void
+aligner_station_updated(void *userdata, const char *serial, const struct xrt_pose *pose, uint32_t channel)
+{
+	psvr2_lighthouse_sync_set_station((struct psvr2_lighthouse_sync *)userdata, serial, pose, channel);
+}
+
+static void
+aligner_device_updated(void *userdata, uint32_t device, const struct xrt_vec3 *position, int64_t timestamp_ns)
+{
+	psvr2_lighthouse_sync_push_device((struct psvr2_lighthouse_sync *)userdata, device, position, timestamp_ns);
+}
+
+static bool
+aligner_get_alignment(void *userdata, struct xrt_pose *out_pose)
+{
+	return psvr2_lighthouse_sync_get_alignment((struct psvr2_lighthouse_sync *)userdata, out_pose);
+}
+
+static void
+aligner_destroy(void *userdata)
+{
+	struct psvr2_lighthouse_sync *ls = (struct psvr2_lighthouse_sync *)userdata;
+	psvr2_lighthouse_sync_reference(&ls, NULL);
+}
+
+/*!
+ * Have the headset's cameras keep the lighthouse devices in the headset's space, if that is enabled.
+ */
+static void
+align_lighthouse_to_head(struct xrt_device *head_xdev)
+{
+	struct psvr2_lighthouse_sync *ls = NULL;
+	if (head_xdev != NULL) {
+		// Lighthouse devices are destroyed after the head, so they need their own reference.
+		psvr2_lighthouse_sync_reference(&ls, psvr2_hmd_get_lighthouse_sync(head_xdev));
+	}
+	if (ls == NULL) {
+		return;
+	}
+
+	struct steamvr_lh_space_aligner aligner = {
+	    .userdata = ls,
+	    .station_updated = aligner_station_updated,
+	    .device_updated = aligner_device_updated,
+	    .get_alignment = aligner_get_alignment,
+	    .destroy = aligner_destroy,
+	};
+	steamvr_lh_set_space_aligner(&aligner);
+}
+#endif
 
 static xrt_result_t
 psvr2_open_system_impl(struct xrt_builder *xb,
@@ -194,29 +324,15 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 #endif
 
 #ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
-	if (debug_get_bool_option_steamvr_enable()) {
-		PSVR2_DEBUG(pb, "STEAMVR_LH_ENABLE=true, attempting to create lighthouse devices");
+	if (steamvr_lh_is_enabled()) {
+		PSVR2_DEBUG(pb, "Lighthouse tracking enabled, attempting to create lighthouse devices");
 		struct xrt_system_devices *lighthouse_xsysd = NULL;
+		align_lighthouse_to_head(head_xdev);
 		xrt_result_t lighthouse_result = steamvr_lh_create_devices(xp, &lighthouse_xsysd);
 
 		if (lighthouse_result == XRT_SUCCESS && lighthouse_xsysd != NULL) {
 			PSVR2_DEBUG(pb, "Found %zu lighthouse devices", lighthouse_xsysd->static_xdev_count);
-			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
-			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
-			     i++) {
-				if (lighthouse_xsysd->static_xdevs[i]->device_type ==
-				        XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
-				    tbrh->left == NULL) {
-					tbrh->left = lighthouse_xsysd->static_xdevs[i];
-					tbrh->hand_tracking.conforming.left = lighthouse_xsysd->static_xdevs[i];
-				} else if (lighthouse_xsysd->static_xdevs[i]->device_type ==
-				               XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
-				           tbrh->right == NULL) {
-					tbrh->right = lighthouse_xsysd->static_xdevs[i];
-					tbrh->hand_tracking.conforming.right = lighthouse_xsysd->static_xdevs[i];
-				}
-			}
-
+			// Controllers made for one hand go first, so that one for either hand can't take their place.
 			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
 			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
 			     i++) {
@@ -239,17 +355,34 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
 			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
 			     i++) {
+				if (lighthouse_xsysd->static_xdevs[i]->device_type ==
+				        XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
+				    tbrh->left == NULL) {
+					tbrh->left = lighthouse_xsysd->static_xdevs[i];
+					tbrh->hand_tracking.conforming.left = lighthouse_xsysd->static_xdevs[i];
+				} else if (lighthouse_xsysd->static_xdevs[i]->device_type ==
+				               XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER &&
+				           tbrh->right == NULL) {
+					tbrh->right = lighthouse_xsysd->static_xdevs[i];
+					tbrh->hand_tracking.conforming.right = lighthouse_xsysd->static_xdevs[i];
+				}
+			}
+
+			for (uint32_t i = 0; i < lighthouse_xsysd->static_xdev_count &&
+			                     xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES;
+			     i++) {
 				xsysd->static_xdevs[xsysd->static_xdev_count] = lighthouse_xsysd->static_xdevs[i];
 				lighthouse_xsysd->static_xdevs[i] = NULL;
 				xsysd->static_xdev_count++;
 			}
 
-			free(lighthouse_xsysd);
+			// The devices we took now keep the driver alive, and shut it down when the last one goes.
+			xrt_system_devices_destroy(&lighthouse_xsysd);
 		} else {
 			PSVR2_DEBUG(pb, "Failed to create lighthouse devices (result=%d)", lighthouse_result);
 		}
 	} else {
-		PSVR2_DEBUG(pb, "STEAMVR_LH_ENABLE not set, skipping lighthouse devices");
+		PSVR2_DEBUG(pb, "STEAMVR_LH_ENABLE and OPENHOUSE_PATH not set, skipping lighthouse devices");
 	}
 #endif
 
@@ -258,6 +391,11 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		goto fail;
 	}
 
+#ifdef XRT_BUILD_DRIVER_SOLARXR
+	if (debug_get_bool_option_psvr2_solarxr_enable() && !psvr2_solarxr_append(xsysd, tbrh->head)) {
+		PSVR2_ERROR(pb, "SolarXR not attached; keeping existing devices");
+	}
+#endif
 	return XRT_SUCCESS;
 
 

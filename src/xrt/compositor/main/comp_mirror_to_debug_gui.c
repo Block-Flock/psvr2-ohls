@@ -420,7 +420,8 @@ comp_mirror_do_blit(struct comp_mirror_to_debug_gui *m,
                     VkImageView from_view,
                     VkSampler from_sampler,
                     VkExtent2D from_extent,
-                    struct xrt_normalized_rect from_rect)
+                    struct xrt_normalized_rect from_rect,
+                    const char *capture_path)
 {
 	COMP_TRACE_MARKER();
 
@@ -646,6 +647,27 @@ comp_mirror_do_blit(struct comp_mirror_to_debug_gui *m,
 
 	struct xrt_frame *frame = &wrap->base_frame;
 	wrap = NULL;
+
+	if (capture_path != NULL) {
+		char temporary_path[4096];
+		snprintf(temporary_path, sizeof(temporary_path), "%s.tmp", capture_path);
+		FILE *file = fopen(temporary_path, "wb");
+		if (file != NULL) {
+			fprintf(file, "P6\n%u %u\n255\n", frame->width, frame->height);
+			for (uint32_t y = 0; y < frame->height; y++) {
+				const uint8_t *row = frame->data + y * frame->stride;
+				for (uint32_t x = 0; x < frame->width; x++) {
+					fwrite(row + x * 4, 3, 1, file);
+				}
+			}
+			if (fclose(file) != 0 || rename(temporary_path, capture_path) != 0) {
+				remove(temporary_path);
+				U_LOG_E("Failed to publish compositor capture '%s'", capture_path);
+			}
+		} else {
+			U_LOG_E("Failed to open compositor capture '%s'", temporary_path);
+		}
+	}
 
 	u_sink_debug_push_frame(&m->debug_sink, frame);
 

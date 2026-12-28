@@ -38,6 +38,9 @@ struct b_system_devices
 
 	//! Optional shared tracking origin.
 	struct xrt_tracking_origin origin;
+
+	//! Private storage for a builder-owned system lifetime decorator; initially NULL.
+	void *builder_teardown_data;
 };
 
 /*!

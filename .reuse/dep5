@@ -122,6 +122,11 @@ Copyright: 2011-2022, Petteri Aimonen
 License: Zlib
 Comment: License information global from repository.
 
+Files: src/external/questlhsync/*
+Copyright: 2026, CreoleVR and contributors
+License: MIT
+Comment: SPDX-License-Identifier missing.
+
 Files: src/external/tracy/*
 Copyright: 2017-2022, Bartosz Taudul
 License: BSD-3-Clause

@@ -48,7 +48,10 @@ extern "C" {
 #include "util/u_var.h"
 #include "util/u_debug.h"
 
+#include "psvr2_eye_calib.h"
 #include "psvr2_protocol.h"
+#include "psvr2_slam_align.h"
+#include "psvr2_gaze_shared.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -57,7 +60,12 @@ extern "C" {
 #include <libusb.h>
 
 
-#define NUM_CAM_XFERS 1
+/*
+ * Four outstanding transfers sustain the 1 MB BC4 stream with the best
+ * measured frame freshness. One transfer lowered throughput, while eight
+ * added avoidable queueing latency.
+ */
+#define NUM_CAM_XFERS 4
 
 #define PSVR2_TRACE(p, ...) U_LOG_XDEV_IFL_T(&p->base, p->log_level, __VA_ARGS__)
 #define PSVR2_TRACE_HEX(p, data, data_size) U_LOG_XDEV_IFL_T_HEX(&p->base, p->log_level, data, data_size)
@@ -124,6 +132,8 @@ struct psvr2_et_combined_data
 
 	struct m_filter_euro_vec3 gaze_direction_filter;
 	struct xrt_vec3 filtered_gaze_direction;
+	//! The filtered direction with the user's calibration applied, used for the gaze pose.
+	struct xrt_vec3 calibrated_gaze_direction;
 
 	bool is_valid;
 
@@ -155,6 +165,12 @@ struct psvr2_et_data
 	struct psvr2_et_eye_data eyes[2];
 	struct psvr2_et_combined_data combined;
 
+	//! The user's software calibration, protected by data_mutex.
+	struct psvr2_eye_calib calib;
+	//! Identity of the calibration file last read, only used by the eye tracking thread.
+	int64_t calib_mtime_ns;
+	int64_t calib_size;
+
 	bool processed_sample_packet;
 
 	uint32_t last_remote_report_sample_time_us;
@@ -165,6 +181,21 @@ struct psvr2_et_data
 
 	bool unk_float_5_valid;
 	float unk_float_5;
+};
+
+/*!
+ * The headset's own see-through mode, unused when PSVR2_SEE_THROUGH is 0.
+ * Everything but the thread itself is protected by its lock.
+ */
+struct psvr2_see_through
+{
+	struct os_thread_helper thread;
+	bool wanted; //< What the wearer last asked for
+	bool active; //< What was last sent to the headset
+
+	bool have_status; //< Whether the last_ fields are valid
+	bool last_button;
+	bool last_worn;
 };
 
 /*!
@@ -181,6 +212,7 @@ struct psvr2_hmd
 	enum u_logging_level log_level;
 
 	struct os_mutex data_lock;
+	bool data_lock_initialized;
 
 	/* Device status */
 	uint8_t dprx_status;               //< DisplayPort receiver status
@@ -192,6 +224,25 @@ struct psvr2_hmd
 
 	bool camera_enable;                 //< Whether the camera is enabled
 	enum psvr2_camera_mode camera_mode; //< The current camera mode
+	uint64_t saved_gaze_calibration_hash;
+	uint32_t saved_gaze_calibration_size;
+	bool vi_capture_attempted;          //< One-shot experimental VI record capture
+	bool camera_capture_done;           //< Whether the opt-in one-shot camera capture completed
+	int camera_shared_fd;
+	void *camera_shared_map;
+	size_t camera_shared_map_size;
+	/* Optional, native read-only Baballonia eye-camera transport. */
+	int gaze_image_shared_fd;
+	void *gaze_image_shared_map;
+	size_t gaze_image_shared_map_size;
+	bool camera_calibration_valid;
+	/* fx, fy, cx, cy for the two bottom passthrough cameras. */
+	float camera_intrinsics[2][4];
+	double camera_distortion[2][20];
+	/* Rotation from the headset-forward camera basis into each camera. */
+	float camera_head_to_camera[2][9];
+	/* Camera centres in the headset-forward camera basis, in metres. */
+	float camera_position[2][3];
 	struct u_var_button camera_enable_btn;
 	struct u_var_button camera_mode_btn;
 
@@ -209,6 +260,17 @@ struct psvr2_hmd
 	struct xrt_pose last_slam_pose; //< Last SLAM pose reading
 
 	struct xrt_pose slam_correction_pose;
+	/* Undoes the headset moving its tracking origin when see-through is switched. */
+	struct psvr2_slam_align slam_align;
+	timepoint_ns slam_jump_expected_until_ns;
+	timepoint_ns last_slam_received_ns;
+	timepoint_ns slam_aligned_vts_ns; //< Device time of the last hidden jump
+	/* Cancels gravity and accelerometer bias, to follow the head while there are no poses. */
+	bool have_gravity_correction;
+	struct xrt_vec3 gravity_correction;
+	/* Debug logging of the poses around a switch. */
+	timepoint_ns slam_switch_ns;
+	uint32_t slam_log_poses_left;
 	struct u_var_button slam_correction_set_btn;
 	struct u_var_button slam_correction_reset_btn;
 
@@ -228,6 +290,15 @@ struct psvr2_hmd
 	int usb_complete;
 	int usb_active_xfers;
 
+	/* Optional experimental timed HMD motor control. */
+	struct os_thread_helper haptic_thread;
+	uint8_t haptic_level;
+	int64_t haptic_deadline_ns;
+	uint64_t haptic_generation;
+
+	struct psvr2_see_through see_through;
+	struct u_var_button see_through_btn;
+
 	/* Status report */
 	struct libusb_transfer *status_xfer;
 	/* SLAM (bulk) transfer */
@@ -238,6 +309,7 @@ struct psvr2_hmd
 	struct libusb_transfer *led_detector_xfer;
 	/* RP EP10 (bulk) transfer */
 	struct libusb_transfer *relocalizer_xfer;
+	uint64_t last_rp_probe_ns; // RP completion callback only; never shared across devices.
 	/* VD EP11 (bulk) transfer */
 	struct libusb_transfer *vd_xfer;
 	/* Gaze transfer */
@@ -262,6 +334,10 @@ struct psvr2_hmd
 	/* Tracking state */
 	struct m_relation_history *slam_relation_history;
 	struct m_ff_vec3_f32 *ff_gyro;
+	struct m_ff_vec3_f32 *ff_accel; //< Same samples as ff_gyro
+
+	//! Aligns lighthouse devices to the headset's space, NULL if disabled.
+	struct psvr2_lighthouse_sync *lighthouse_sync;
 
 	/* Eye State */
 	bool eye_feature_enabled;
@@ -292,11 +368,49 @@ void
 psvr2_compute_distortion_asymmetric(
     float *calibration, struct xrt_uv_triplet *distCoords, int eEye, float fU, float fV);
 
+void
+psvr2_usb_resubmit(struct libusb_transfer *xfer);
+
+/* First submission of a transfer, counts it. Don't call it with the usb_thread lock held. */
+int
+psvr2_usb_submit(struct psvr2_hmd *hmd, struct libusb_transfer *xfer);
+
 bool
 psvr2_usb_xfer_continue(struct libusb_transfer *xfer, const char *type);
 
 bool
 send_psvr2_control(struct psvr2_hmd *hmd, uint16_t report_id, uint8_t subcmd, uint8_t *pkt_data, uint32_t pkt_len);
+
+/*!
+ * The headset moves its tracking origin around a see-through switch, so hide jumps for a while.
+ *
+ * @param about_to_switch Whether the switch has yet to be sent, it is called again once it was.
+ */
+void
+psvr2_expect_slam_jump(struct psvr2_hmd *hmd, bool about_to_switch);
+
+//! Starts the see-through worker unless it is disabled, returns false only if that failed.
+bool
+psvr2_see_through_start(struct psvr2_hmd *hmd);
+
+//! Whether see-through is in use, so that it owns the function button.
+bool
+psvr2_see_through_enabled(struct psvr2_hmd *hmd);
+
+//! Turns see-through off and stops the worker, USB must still be usable.
+void
+psvr2_see_through_stop(struct psvr2_hmd *hmd);
+
+//! Frees the worker's lock, call once nothing can toggle or report status any more.
+void
+psvr2_see_through_destroy(struct psvr2_hmd *hmd);
+
+void
+psvr2_see_through_toggle(struct psvr2_hmd *hmd);
+
+//! Handles the button and proximity sensor, never blocks on USB so it is safe in a libusb callback.
+void
+psvr2_see_through_handle_status(struct psvr2_hmd *hmd, bool button, bool worn);
 
 void
 psvr2_free_et_data(struct psvr2_hmd *hmd);

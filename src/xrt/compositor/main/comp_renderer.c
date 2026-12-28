@@ -53,6 +53,9 @@
 #include <math.h>
 
 DEBUG_GET_ONCE_LOG_OPTION(comp_frame_lag_level, "XRT_COMP_FRAME_LAG_LOG_AS_LEVEL", U_LOGGING_WARN)
+DEBUG_GET_ONCE_OPTION(compositor_capture_dir, "XRT_COMPOSITOR_CAPTURE_DIR", NULL)
+DEBUG_GET_ONCE_OPTION(compositor_live_capture_dir, "XRT_COMPOSITOR_LIVE_CAPTURE_DIR", NULL)
+DEBUG_GET_ONCE_NUM_OPTION(compositor_live_capture_fps, "XRT_COMPOSITOR_LIVE_CAPTURE_FPS", 30)
 #define LOG_FRAME_LAG(...) U_LOG_IFL(debug_get_log_option_comp_frame_lag_level(), u_log_get_global_level(), __VA_ARGS__)
 
 /*
@@ -127,6 +130,11 @@ struct comp_renderer
 	struct comp_settings *settings;
 
 	struct comp_mirror_to_debug_gui mirror_to_debug_gui;
+	bool compositor_capture_done;
+	uint32_t compositor_capture_wait_frames;
+	uint64_t compositor_live_capture_last_ns;
+	uint32_t compositor_live_capture_next_eye;
+	bool compositor_live_capture_logged;
 
 	//! @}
 
@@ -753,9 +761,11 @@ renderer_acquire_swapchain_image(struct comp_renderer *r)
 		ret = comp_target_acquire(r->c->target, &buffer_index);
 		if (ret != VK_SUCCESS) {
 			COMP_ERROR(r->c, "comp_target_acquire: %s", vk_result_string(ret));
+			return;
 		}
 	} else if (ret != VK_SUCCESS) {
 		COMP_ERROR(r->c, "comp_target_acquire: %s", vk_result_string(ret));
+		return;
 	}
 
 	r->acquired_buffer = buffer_index;
@@ -1055,6 +1065,14 @@ comp_renderer_draw(struct comp_renderer *r)
 		// Ensures that renderings are created.
 		renderer_acquire_swapchain_image(r);
 	}
+	if (r->acquired_buffer < 0) {
+		// The display may disappear briefly during a cable or DRM hotplug event.
+		// Keep the compositor alive and retry acquisition on the next frame.
+		comp_target_mark_submit_begin(ct, c->frame.rendering.id, os_monotonic_get_ns());
+		comp_target_mark_submit_end(ct, c->frame.rendering.id, os_monotonic_get_ns());
+		comp_frame_clear_locked(&c->frame.rendering);
+		return XRT_SUCCESS;
+	}
 
 	comp_target_update_timings(ct);
 
@@ -1094,6 +1112,47 @@ comp_renderer_draw(struct comp_renderer *r)
 		return XRT_ERROR_VULKAN;
 	}
 
+	const char *capture_dir = debug_get_option_compositor_capture_dir();
+	if (capture_dir != NULL && !r->compositor_capture_done) {
+		r->compositor_capture_wait_frames++;
+	}
+	if (capture_dir != NULL && !r->compositor_capture_done && r->compositor_capture_wait_frames >= 180 &&
+	    view_count >= 2) {
+		char left_path[2048];
+		char right_path[2048];
+		snprintf(left_path, sizeof(left_path), "%s/compositor-left.ppm", capture_dir);
+		snprintf(right_path, sizeof(right_path), "%s/compositor-right.ppm", capture_dir);
+
+		VkSampler sampler = c->nr.samplers.clamp_to_edge;
+		struct xrt_normalized_rect rect = {0, 0, 1.0f, 1.0f};
+		for (uint32_t eye = 0; eye < 2; eye++) {
+			uint32_t scratch_index = frame_state.scratch_state.views[eye].index;
+			struct comp_scratch_single_images *view = &c->scratch.views[eye].cssi;
+			struct render_scratch_color_image *image = &view->images[scratch_index];
+			VkExtent2D extent = {view->info.width, view->info.height};
+			const char *path = eye == 0 ? left_path : right_path;
+			xrt_result_t capture_result = comp_mirror_do_blit( //
+			    &r->mirror_to_debug_gui,                       //
+			    &c->base.vk,                                   //
+			    c->frame.rendering.id,                          //
+			    c->frame.rendering.predicted_display_time_ns,   //
+			    image->image,                                   //
+			    image->srgb_view,                               //
+			    sampler,                                       //
+			    extent,                                        //
+			    rect,                                          //
+			    path);                                         //
+			if (capture_result != XRT_SUCCESS) {
+				COMP_ERROR(c, "Failed to capture compositor eye %u", eye);
+				break;
+			}
+			if (eye == 1) {
+				r->compositor_capture_done = true;
+				COMP_INFO(c, "Captured compositor eyes in '%s'", capture_dir);
+			}
+		}
+	}
+
 #ifdef XRT_FEATURE_WINDOW_PEEK
 	if (c->peek) {
 		switch (comp_window_peek_get_eye(c->peek)) {
@@ -1129,6 +1188,52 @@ comp_renderer_draw(struct comp_renderer *r)
 	renderer_present_swapchain_image(r, c->frame.rendering.desired_present_time_ns,
 	                                 c->frame.rendering.present_slop_ns);
 
+	const char *live_capture_dir = debug_get_option_compositor_live_capture_dir();
+	long live_capture_fps = debug_get_num_option_compositor_live_capture_fps();
+	if (live_capture_fps < 1) {
+		live_capture_fps = 1;
+	} else if (live_capture_fps > 120) {
+		live_capture_fps = 120;
+	}
+
+	uint64_t live_capture_now_ns = os_monotonic_get_ns();
+	uint64_t live_capture_interval_ns = U_TIME_1S_IN_NS / (uint64_t)live_capture_fps;
+	if (live_capture_dir != NULL &&
+	    live_capture_now_ns - r->compositor_live_capture_last_ns >= live_capture_interval_ns && view_count >= 2) {
+		uint32_t eye = r->compositor_live_capture_next_eye;
+		uint32_t scratch_index = frame_state.scratch_state.views[eye].index;
+		struct comp_scratch_single_images *view = &c->scratch.views[eye].cssi;
+		struct render_scratch_color_image *image = &view->images[scratch_index];
+		VkExtent2D extent = {view->info.width, view->info.height};
+		VkSampler sampler = c->nr.samplers.clamp_to_edge;
+		struct xrt_normalized_rect rect = {0, 0, 1.0f, 1.0f};
+		char path[2048];
+		snprintf(path, sizeof(path), "%s/%s.ppm", live_capture_dir, eye == 0 ? "left" : "right");
+
+		xrt_result_t capture_result = comp_mirror_do_blit( //
+		    &r->mirror_to_debug_gui,                       //
+		    &c->base.vk,                                   //
+		    c->frame.rendering.id,                          //
+		    c->frame.rendering.predicted_display_time_ns,   //
+		    image->image,                                   //
+		    image->srgb_view,                               //
+		    sampler,                                       //
+		    extent,                                        //
+		    rect,                                          //
+		    path);                                         //
+		if (capture_result == XRT_SUCCESS) {
+			r->compositor_live_capture_last_ns = live_capture_now_ns;
+			r->compositor_live_capture_next_eye = eye ^ 1;
+			if (!r->compositor_live_capture_logged) {
+				r->compositor_live_capture_logged = true;
+				COMP_INFO(c, "Streaming compositor eyes to '%s' at up to %ld total eye captures/s",
+				          live_capture_dir, live_capture_fps);
+			}
+		} else {
+			COMP_ERROR(c, "Failed to stream compositor eye %u", eye);
+		}
+	}
+
 	// Save for timestamps below.
 	uint64_t frame_id = c->frame.rendering.id;
 	uint64_t desired_present_time_ns = c->frame.rendering.desired_present_time_ns;
@@ -1161,7 +1266,8 @@ comp_renderer_draw(struct comp_renderer *r)
 		    rsci->srgb_view,           //
 		    clamp_to_edge,             //
 		    extent,                    //
-		    rect);                     //
+		    rect,                      //
+		    NULL);                     //
 	}
 
 	/*

@@ -241,9 +241,20 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		drv_psvr2 STATIC
 		psvr2/psvr2.c
 		psvr2/psvr2.h
+		psvr2/psvr2_eye_calib.h
+		psvr2/psvr2_gaze_calibration.h
+		psvr2/psvr2_gaze_shared.h
 		psvr2/psvr2_interface.h
+		psvr2/psvr2_lighthouse_aligner.hpp
+		psvr2/psvr2_lighthouse_fit.hpp
+		psvr2/psvr2_lighthouse_follow.hpp
+		psvr2/psvr2_lighthouse_sync.cpp
+		psvr2/psvr2_lighthouse_sync.h
+		psvr2/psvr2_lighthouse_timing.hpp
 		psvr2/psvr2_prober.c
 		psvr2/psvr2_protocol.h
+		psvr2/psvr2_see_through.c
+		psvr2/psvr2_slam_align.h
 		psvr2/psvr2_distortion.c
 		psvr2/psvr2_eye.c
 		)
@@ -254,6 +265,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 			aux_os
 			aux_util
 			aux_tracking
+			xrt-external-questlhsync
 			${LIBUSB1_LIBRARIES}
 		)
 	target_include_directories(drv_psvr2 PRIVATE ${LIBUSB1_INCLUDE_DIRS})

@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Starts and stops the OpenHouse + PS VR2 Monado test build.
+
+usage: psvr2-driver start [--camera-mode N] [--no-record]
+       psvr2-driver stop
+       psvr2-driver status
+
+Camera mode 16 (the default) gives the see-through cameras. 0 to 16 are
+allowed, except 6. --no-record leaves out the sync recording (about 200 MB an hour).
+
+Output: one "name: text" line each for headset, base stations, controllers and
+gaze file, then "result: text". Apps need XR_RUNTIME_JSON set to the path that
+"status" prints as "runtime".
+
+Exit codes
+  0  start: ready. stop: stopped cleanly, or wasn't running. status: running.
+  2  wrong arguments
+  3  status: not running
+ 10  start: Monado, SteamVR or WiVRn is already running (also this driver itself)
+ 11  start: headset not on USB, or another program has it open
+ 12  start: OpenHouse not found (set OPENHOUSE_PATH)
+ 13  start: headset's display not connected, or no desktop session
+ 20  start: running and the headset works, but no base stations or no controllers
+     were found. It is left running. Turn them on, stop, and start again.
+ 21  start: not ready in time (compositor or headset poses). It was stopped again.
+ 22  start: Monado ended by itself, or could not be started. See the log.
+ 30  stop: it did not end cleanly. See the log.
+"""
+import argparse, datetime, os, re, struct, subprocess, sys, time
+from pathlib import Path
+
+HOME = Path.home()
+# PSVR2_ROOT holds install/ (the CMake install prefix), logs and recordings.
+ROOT = Path(os.environ.get("PSVR2_ROOT", HOME / "psvr2-lhsync"))
+UNIT = "psvr2-lhsync"
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+GAZE = RUN / "psvr2-gaze.bin"
+SERVICE = ROOT / "install/bin/monado-service"
+RUNTIME = ROOT / "install/share/openxr/1/openxr_monado.json"
+OPENHOUSE = Path(os.environ.get("OPENHOUSE_PATH", HOME / "openhouse-linux-x64"))
+EXIT_FILE = ROOT / "psvr2-driver.exit"
+LATEST = ROOT / "logs/latest.log"
+READY_S = 45
+BLOCKERS = {"monado-service", "vrserver", "vrmonitor", "vrcompositor", "wivrn-server"}
+os.environ.setdefault("XDG_RUNTIME_DIR", str(RUN))
+os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={RUN}/bus")
+
+
+def say(name, text):
+    print(f"{name}: {text}", flush=True)
+
+
+def end(code, text):
+    say("result", text)
+    sys.exit(code)
+
+
+def ctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True).stdout.strip()
+
+
+def active():
+    return ctl("show", UNIT, "-p", "ActiveState", "--value") in ("active", "activating", "deactivating", "reloading")
+
+
+def read(path):
+    try:
+        return Path(path).read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def usb(vendor, product):
+    for d in Path("/sys/bus/usb/devices").iterdir():
+        if read(d / "idVendor") == vendor and read(d / "idProduct") == product:
+            return d
+    return None
+
+
+def processes():
+    for p in Path("/proc").iterdir():
+        if p.name.isdigit() and int(p.name) != os.getpid():
+            yield p, read(p / "comm")
+
+
+def holders(node):
+    found = []
+    for p, name in processes():
+        try:
+            if any(os.readlink(f) == node for f in (p / "fd").iterdir()):
+                found.append(f"{name} ({p.name})")
+        except OSError:
+            pass
+    return found
+
+
+def display():
+    for c in Path("/sys/class/drm").glob("card*-*"):
+        try:
+            if read(c / "status") == "connected" and b"PS VR2" in (c / "edid").read_bytes():
+                return c.name.split("-", 1)[1]
+        except OSError:
+            pass
+    return None
+
+
+def gaze_header():
+    try:
+        with GAZE.open("rb") as f:
+            magic, seq, stamp = struct.unpack("<8s24xQQ", f.read(48))
+    except (OSError, struct.error):
+        return None
+    return (seq, stamp) if magic == b"PSVR2GZ0" else None
+
+
+def gaze_text():
+    a = gaze_header()
+    time.sleep(1)
+    b = gaze_header()
+    if b is None:
+        return "no eye pictures"
+    if a and b[0] > a[0]:
+        return f"updating, {(b[0] - a[0]) // 2} pictures a second, {GAZE}"
+    return "not updating, no eye pictures"
+
+
+def head_ok():
+    try:
+        return subprocess.run([ROOT / "headcheck", "--ready"], capture_output=True, timeout=8,
+                              env={**os.environ, "XR_RUNTIME_JSON": str(RUNTIME)}).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def look(log):
+    text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text(errors="replace")) if log.exists() else ""
+    ids = lambda kind: sorted(set(re.findall(rf"Found lighthouse {kind}: (\S+)", text)))
+    return {"stations": ids("base station"), "controllers": ids("controller") + ids("tracker"),
+            "searched": "Device search time complete" in text,
+            "picture": "Started vblank event thread" in text}
+
+
+def report(head, seen):
+    say("headset", "tracking" if head else "no poses")
+    for name, key in (("base stations", "stations"), ("controllers", "controllers")):
+        say(name, f"{len(seen[key])} found" + (f" ({' '.join(seen[key])})" if seen[key] else ""))
+    say("gaze file", gaze_text())
+
+
+def stop_unit():
+    ctl("stop", UNIT)
+    return read(EXIT_FILE)
+
+
+def start(args):
+    if active():
+        end(10, "this driver is already running")
+    running = sorted({name for _, name in processes() if name in BLOCKERS})
+    if running:
+        end(10, f"already running: {', '.join(running)}. Close it first")
+    dev = usb("054c", "0cde")
+    if dev is None:
+        end(11, "the headset is not on USB. Is it on and plugged in?")
+    held = holders(f"/dev/bus/usb/{int(read(dev / 'busnum')):03d}/{int(read(dev / 'devnum')):03d}")
+    if held:
+        end(11, f"another program has the headset open: {', '.join(held)}")
+    if usb("6767", "0727") is None:
+        say("dongle", "no Doorman dongle found, using whatever OpenHouse finds")
+    if not OPENHOUSE.exists():
+        end(12, f"OpenHouse is not at {OPENHOUSE}. Set OPENHOUSE_PATH")
+    if display() is None:
+        end(13, "the headset's display is not connected")
+    session = dict(l.split("=", 1) for l in ctl("show-environment").splitlines()
+                   if l.startswith(("WAYLAND_DISPLAY=", "DISPLAY=", "XAUTHORITY=")))
+    if not {"WAYLAND_DISPLAY", "DISPLAY"} & session.keys():
+        end(13, "no desktop session found")
+
+    log = ROOT / "logs" / f"monado-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    env = {**session, "XDG_RUNTIME_DIR": RUN, "OPENHOUSE_PATH": OPENHOUSE, "PSVR2_LIGHTHOUSE_SYNC": 1, "PSVR2_SEE_THROUGH": 0, "XRT_COMPOSITOR_SCALE_PERCENTAGE": 155, "PSVR2_SOLARXR_ENABLE": 1,
+           "PSVR2_GAZE_SHARE_PATH": GAZE, "PSVR2_CAMERA_MODE": args.camera_mode, "PSVR2_LOG": "debug",
+           "LH_LOG": "debug", "XRT_NO_STDIN": 1, "LH_DISCOVER_WAIT_MS": 10000}
+    if not args.no_record:
+        env["PSVR2_LIGHTHOUSE_SYNC_RECORD"] = ROOT
+    EXIT_FILE.unlink(missing_ok=True)
+    note = f'echo "$SERVICE_RESULT $EXIT_CODE $EXIT_STATUS" > {EXIT_FILE}'.replace("$", "$$")
+    # KillMode=mixed: only Monado gets the stop signal, so the log is written to the end.
+    r = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
+                        "-p", "KillMode=mixed", "-p", "LimitCORE=infinity",
+                        "-p", f"ExecStopPost=/bin/sh -c '{note}'",
+                        *[a for k, v in env.items() for a in ("-E", f"{k}={v}")],
+                        "/bin/bash", "-c", f"exec {SERVICE} > >(exec tee {log}) 2>&1"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        end(22, f"could not start: {r.stderr.strip()}")
+    LATEST.unlink(missing_ok=True)
+    LATEST.symlink_to(log.name)
+    say("log", log)
+
+    head, until = False, time.monotonic() + READY_S
+    while True:
+        time.sleep(0.5)
+        if not active():
+            end(22, f"Monado ended by itself ({read(EXIT_FILE) or 'no exit status'}). See the log")
+        seen = look(log)
+        if seen["picture"]:
+            head = head or head_ok()
+            if head and seen["searched"]:
+                break
+        if time.monotonic() > until:
+            report(head, seen)
+            stop_unit()
+            end(21, f"not ready after {READY_S} seconds, stopped again. See the log")
+    report(head, seen)
+    if not active():
+        end(22, "Monado ended by itself. See the log")
+    missing = [n for n, k in (("base stations", "stations"), ("controllers", "controllers")) if not seen[k]]
+    if missing:
+        end(20, f"running, but no {' and no '.join(missing)} found. Turn them on, stop, and start again")
+    end(0, "ready")
+
+
+def stop(_):
+    if not active():
+        end(0, "not running")
+    began = time.monotonic()
+    how = stop_unit()
+    if how == "success exited 0":
+        end(0, f"stopped cleanly in {time.monotonic() - began:.1f} seconds")
+    end(30, f"did not end cleanly ({how or 'no exit status'}). See {LATEST}")
+
+
+def status(_):
+    if not active():
+        end(3, "not running")
+    say("runtime", RUNTIME)
+    say("log", LATEST.resolve())
+    report(head_ok(), look(LATEST))
+    end(0, "running")
+
+
+def camera_mode(text):
+    mode = int(text, 0)
+    if not 0 <= mode <= 16 or mode == 6:
+        raise argparse.ArgumentTypeError("must be 0 to 16, and not 6")
+    return mode
+
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+sub = p.add_subparsers(dest="command", required=True)
+s = sub.add_parser("start")
+s.add_argument("--camera-mode", type=camera_mode, default=16)
+s.add_argument("--no-record", action="store_true")
+s.set_defaults(run=start)
+sub.add_parser("stop").set_defaults(run=stop)
+sub.add_parser("status").set_defaults(run=status)
+args = p.parse_args()
+args.run(args)

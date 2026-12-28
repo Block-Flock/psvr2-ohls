@@ -418,6 +418,32 @@ from_BC4_to_L8(struct xrt_frame *dst_frame, uint32_t w, uint32_t h, size_t strid
 	}
 }
 
+bool
+u_frame_create_from_bc4(struct xrt_frame *source, struct xrt_frame **out_frame)
+{
+	if (source->format != XRT_FORMAT_BC4 || source->width % 4 != 0 || source->height % 4 != 0) {
+		*out_frame = NULL;
+		return false;
+	}
+
+	struct xrt_frame *decoded = NULL;
+	u_frame_create_one_off(XRT_FORMAT_L8, source->width, source->height, &decoded);
+	if (decoded == NULL) {
+		*out_frame = NULL;
+		return false;
+	}
+
+	from_BC4_to_L8(decoded, source->width, source->height, source->stride, source->data);
+	decoded->timestamp = source->timestamp;
+	decoded->source_timestamp = source->source_timestamp;
+	decoded->source_sequence = source->source_sequence;
+	decoded->source_id = source->source_id;
+	decoded->stereo_format = source->stereo_format;
+
+	*out_frame = decoded;
+	return true;
+}
+
 /*
  *
  * Bayer

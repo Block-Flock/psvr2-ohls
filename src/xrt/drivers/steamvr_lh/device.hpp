@@ -64,6 +64,10 @@ public:
 	std::vector<uint8_t> buffer;
 };
 
+//! The pose of a device or base station in the raw lighthouse space.
+xrt_pose
+raw_pose_from_driver_pose(const vr::DriverPose_t &pose);
+
 class Device : public xrt_device
 {
 
@@ -90,6 +94,10 @@ public:
 
 	vr::ETrackedPropertyError
 	handle_read_properties(vr::PropertyRead_t *batch, uint32_t count);
+
+	//! Moves a relation from where SteamVR's room setup has it to where the space aligner does, if there is one.
+	void
+	align_relation(xrt_space_relation *relation) const;
 
 	//! Maps to @ref xrt_device::get_tracked_pose.
 	virtual xrt_result_t
