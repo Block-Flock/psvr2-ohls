@@ -12,7 +12,7 @@ Prefer clicking to typing? [Envision](setup_envision.md) builds and starts all o
 - A PS VR2 on a PC adapter, or on a graphics card that drives it directly, with its USB plugged in.
 - At least two base stations. 1.0 stations work best. 2.0 stations are experimental.
 - A lighthouse controller or tracker, with its dongle.
-- An AMD or Intel graphics card. This was made and used on AMD. NVIDIA is untested.
+- A graphics card with Vulkan. This was made and used on an NVIDIA RTX 3080. AMD and Intel are untested.
 
 ## 1. Install the build tools
 
