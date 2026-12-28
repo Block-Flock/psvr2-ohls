@@ -16,7 +16,7 @@ It is a fork of [Monado](https://monado.freedesktop.org/), on top of Beyley Card
 | 1.0 base stations, 2 to 4 of them | yes. 2 were tested on recordings with one station taken out, 4 only in simulation |
 | 1.0 stations with stock firmware | simulation only |
 | 2.0 base stations | experimental, with the older and slower method, simulation only |
-| Windows | not yet |
+| Windows | not yet, [what to use meanwhile](../doc/setup_windows.md) |
 
 ## How well it works
 
@@ -41,37 +41,16 @@ Known limits:
 - A few cold starts locked on more than 40 cm off in replays: about 1 in 240 with three stations, 6 in 430 with two. It
   keeps checking itself, and should correct that.
 
-## Build
+## Setup
 
-Install [Monado's dependencies](https://monado.freedesktop.org/getting-started.html), plus libusb and hidapi, then:
+| | |
+|---|---|
+| [**Linux**](../doc/setup_linux.md) | Build it and start it from a terminal |
+| [**Linux with Envision**](../doc/setup_envision.md) | The same from a window, with VRChat and other SteamVR games set up for you |
+| [**Windows**](../doc/setup_windows.md) | The sync doesn't work there yet. What you can use meanwhile |
 
-```sh
-git clone https://github.com/Block-Flock/psvr2-lhsync
-cd psvr2-lhsync
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-	-DCMAKE_INSTALL_PREFIX=$HOME/psvr2-lhsync/install \
-	-DXRT_BUILD_PSVR2_PASSTHROUGH_LAYER=OFF
-ninja -C build install
-```
-
-Leave the last option out to also get camera passthrough, which needs Rust. See
-[PSVR2_PASSTHROUGH.md](../PSVR2_PASSTHROUGH.md).
-
-## Use
-
-1. Unpack an [OpenHouse release](https://github.com/YusufOzmen01/openhouse/releases) to `~/openhouse-linux-x64`.
-2. Turn off any other playspace calibration for these devices, such as motoc.
-3. Turn on the base stations and controllers, and close SteamVR. Then:
-
-   ```sh
-   tools/psvr2-openhouse/psvr2-driver start
-   ```
-
-   It records what the sync sees, about 200 MB an hour, so that a problem can be replayed. `start --no-record` doesn't.
-4. Start your apps with `XR_RUNTIME_JSON` set to the path that `psvr2-driver status` prints as `runtime`.
-5. Look around the room. The log says `lighthouse: LOCKED` when it is aligned, usually within a minute.
-
-More in [doc/psvr2_lighthouse_sync.md](../doc/psvr2_lighthouse_sync.md) and [doc/openhouse.md](../doc/openhouse.md).
+How the sync works, its options, and what to do if it doesn't align:
+[doc/psvr2_lighthouse_sync.md](../doc/psvr2_lighthouse_sync.md). About OpenHouse: [doc/openhouse.md](../doc/openhouse.md).
 
 ## Reporting a problem
 

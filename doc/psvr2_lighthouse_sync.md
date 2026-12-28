@@ -12,7 +12,7 @@ which station is which.
 ## Using it
 
 1. Remove any playspace calibration you made by hand for these devices, such as with motoc. It would be added on top.
-2. Start Monado with `STEAMVR_LH_ENABLE=1 PSVR2_LIGHTHOUSE_SYNC=1 PSVR2_LOG=debug`.
+2. Start Monado with `STEAMVR_LH_ENABLE=1 PSVR2_LIGHTHOUSE_SYNC=1 PSVR2_LOG=info`.
 3. Wear the headset and at least one tracker, or hold a controller, and look and walk around the room.
 
 At first the devices are where they are without this. Usually within a minute the log says `lighthouse: LOCKED`, and the

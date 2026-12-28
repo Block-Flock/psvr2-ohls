@@ -1,0 +1,35 @@
+# Copyright 2026, Block-Flock and contributors
+# SPDX-License-Identifier: BSL-1.0
+name: Linux build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guide:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the packages from doc/setup_linux.md
+        run: |
+          sudo apt-get update
+          sed -n '/^sudo apt install/,/^```/p' doc/setup_linux.md | sed '/^```/d; s/apt install/apt-get install -y/' > "$RUNNER_TEMP/packages.sh"
+          cat "$RUNNER_TEMP/packages.sh"
+          bash -e "$RUNNER_TEMP/packages.sh"
+      - name: Build as in doc/setup_linux.md
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INSTALL_PREFIX=$HOME/psvr2-lhsync/install \
+            -DXRT_BUILD_PSVR2_PASSTHROUGH_LAYER=OFF | tee configure.log
+          grep -E "DRIVER_PSVR2: +ON" configure.log
+          grep -E "DRIVER_STEAMVR_LIGHTHOUSE: +ON" configure.log
+          ninja -C build install
+          test -x $HOME/psvr2-lhsync/install/bin/monado-service
+          test -f $HOME/psvr2-lhsync/install/share/openxr/1/openxr_monado.json
+      - name: Align simulated base stations
+        run: build/tests/tests_psvr2_lighthouse_sync
