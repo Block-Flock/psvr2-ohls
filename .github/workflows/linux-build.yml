@@ -34,7 +34,7 @@ jobs:
           grep "OpenHouse will be built for" configure.log
           cat $HOME/psvr2-ohls/install/share/openhouse/VERSION.txt
           test -f $HOME/psvr2-ohls/install/share/openhouse/driver_lighthouse.so
-          test -x $HOME/psvr2-ohls/install/share/openhouse/apps/openhouse-viewer
+          test -x $HOME/psvr2-ohls/install/share/openhouse/apps/lhtool
       - name: Play a recording through the OpenHouse that comes with it
         run: |
           git clone -q --depth 1 -b v1.0.5 --filter=blob:none --sparse https://github.com/YusufOzmen01/openhouse "$RUNNER_TEMP/openhouse"

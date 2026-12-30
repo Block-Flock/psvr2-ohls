@@ -53,6 +53,13 @@ find_package(nlohmann_json REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(UDEV REQUIRED libudev)
+# Only for its apps with a window
+pkg_check_modules(GLFW glfw3>=3.4)
+find_package(OpenGL)
+find_package(Freetype)
+if(GLFW_FOUND AND OpenGL_FOUND AND Freetype_FOUND)
+	message(STATUS \"openhouse apps: yes\")
+endif()
 "
 	)
 file(REMOVE_RECURSE "${_openhouse_check}/build")
@@ -76,6 +83,12 @@ if(NOT _openhouse_check_result EQUAL 0)
 endif()
 
 message(STATUS "OpenHouse will be built for ${_openhouse_cpu}")
+if(_openhouse_check_log MATCHES "openhouse apps: yes")
+	set(_openhouse_apps ON)
+else()
+	set(_openhouse_apps OFF)
+	message(STATUS "Without its apps that have a window, they need GLFW 3.4, OpenGL and FreeType")
+endif()
 
 # Monado compiles at the same time, so leave it some of the processor and the memory.
 include(ProcessorCount)
@@ -107,6 +120,7 @@ ExternalProject_Add(
 		   "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
 		   "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
 		   "-DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
+		   "-DLH_BUILD_VIEWER=${_openhouse_apps}"
 		   "-DLH_BUILD_TESTS=OFF"
 		   "-DLH_BUILD_ORACLE_TESTS=OFF"
 	BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --parallel ${_openhouse_jobs}

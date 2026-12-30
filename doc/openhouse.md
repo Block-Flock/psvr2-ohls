@@ -38,6 +38,8 @@ Commit [e349aa7](https://github.com/YusufOzmen01/openhouse/commit/e349aa7446c07c
 - It needs a few packages, which are in the [Linux guide](setup_linux.md). If one is missing, the build says so and uses a
   [ready-made, unofficial build](https://github.com/Block-Flock/psvr2-ohls/tree/openhouse-build) of the same commit. That one
   runs on every processor, but doesn't use AVX.
+- Its apps with a window, such as the viewer and the dongle manager, need GLFW 3.4. Ubuntu 24.04 has an older one, so there
+  you only get the driver and the command line tools. The official release has all of them.
 - There is no firmware with it. To flash base stations or a dongle, use an
   [official release](https://github.com/YusufOzmen01/openhouse/releases).
 

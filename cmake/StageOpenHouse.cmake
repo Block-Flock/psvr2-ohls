@@ -7,7 +7,7 @@ file(REMOVE_RECURSE "${OUT}")
 file(MAKE_DIRECTORY "${OUT}/apps" "${OUT}/lh-licenses")
 file(COPY "${BINARY}/openvr/lighthouse/bin/linux64/driver_lighthouse.so" DESTINATION "${OUT}")
 
-# The ones with a window are only built if GLFW, OpenGL and FreeType are there.
+# The ones with a window are only built if GLFW 3.4, OpenGL and FreeType are there.
 foreach(
 	_app
 	lhtool
