@@ -44,6 +44,9 @@ struct psvr2_lighthouse_sync_params
 	//! align. NULL not to.
 	const char *record_dir;
 
+	//! Stop recording once the file has this size, 0 to never.
+	uint64_t record_max_bytes;
+
 	//! Exposure of the LED detector if it was set, else 0. Decides how long a flash is seen for.
 	double exposure_us;
 

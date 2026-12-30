@@ -9,18 +9,15 @@
 #pragma once
 
 #include "openhouse_room.h"
+#include "psvr2_lighthouse_os.hpp"
 #include "psvr2_lighthouse_timing.hpp"
 
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <sstream>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace lhtiming {
 
@@ -28,28 +25,7 @@ namespace lhtiming {
 inline bool
 read_room(const std::string &name, double host_now, openhouse_room &out)
 {
-	const int fd = shm_open(name.c_str(), O_RDONLY | O_CLOEXEC, 0);
-	if (fd < 0) {
-		return false;
-	}
-	struct stat st = {};
-	void *map = MAP_FAILED;
-	if (fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof(openhouse_room)) {
-		map = mmap(nullptr, sizeof(openhouse_room), PROT_READ, MAP_SHARED, fd, 0);
-	}
-	close(fd);
-	if (map == MAP_FAILED) {
-		return false;
-	}
-	const openhouse_room *shared = (const openhouse_room *)map;
-	bool ok = false;
-	for (int i = 0; i < 100 && !ok; i++) {
-		const uint32_t before = __atomic_load_n(&shared->seq, __ATOMIC_ACQUIRE);
-		memcpy(&out, (const void *)shared, sizeof(out));
-		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		ok = (before & 1) == 0 && __atomic_load_n(&shared->seq, __ATOMIC_RELAXED) == before;
-	}
-	munmap(map, sizeof(openhouse_room));
+	const bool ok = lhos::RoomMap(name).copy(out, 100);
 	return ok && out.magic == OPENHOUSE_ROOM_MAGIC && out.version == OPENHOUSE_ROOM_VERSION && out.beat > 0 &&
 	       host_now - out.beat < 3.0 && host_now - out.beat > -1.0;
 }
@@ -415,7 +391,7 @@ private:
 				return;
 			}
 		}
-		rename(tmp.c_str(), state_path.c_str());
+		lhos::replace_file(tmp, state_path);
 	}
 };
 

@@ -11,14 +11,10 @@
 #include "catch_amalgamated.hpp"
 
 #include "psvr2/psvr2_lighthouse_sync.h"
+#include "psvr2/psvr2_lighthouse_os.hpp"
 
 #include "mathx.h"
 #include "openhouse_room.h"
-
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <time.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cstring>
@@ -31,6 +27,57 @@
 #include <vector>
 
 namespace {
+
+int
+process_id()
+{
+#ifdef _WIN32
+	return (int)GetCurrentProcessId();
+#else
+	return getpid();
+#endif
+}
+
+//! What openhouse would publish, to write.
+struct SharedRoom
+{
+#ifdef _WIN32
+	static constexpr const char *PREFIX = "Local\\openhouse-room-test-";
+	HANDLE mapping = nullptr;
+#else
+	static constexpr const char *PREFIX = "/openhouse-room-test-";
+#endif
+	std::string name;
+	openhouse_room *room = nullptr;
+
+	explicit SharedRoom(const std::string &name) : name(name)
+	{
+#ifdef _WIN32
+		mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(*room), name.c_str());
+		REQUIRE(mapping != nullptr);
+		room = (openhouse_room *)MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(*room));
+		REQUIRE(room != nullptr);
+#else
+		const int fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600);
+		REQUIRE(fd >= 0);
+		REQUIRE(ftruncate(fd, sizeof(*room)) == 0);
+		room = (openhouse_room *)mmap(nullptr, sizeof(*room), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		REQUIRE(room != MAP_FAILED);
+		close(fd);
+#endif
+	}
+
+	~SharedRoom()
+	{
+#ifdef _WIN32
+		UnmapViewOfFile(room);
+		CloseHandle(mapping);
+#else
+		munmap(room, sizeof(*room));
+		shm_unlink(name.c_str());
+#endif
+	}
+};
 
 constexpr double FRAME_S = 16683e-6;
 constexpr double REV_1_0_S = 1.0 / 60.0;
@@ -248,10 +295,13 @@ struct Sim
 
 	Sim()
 	{
-		char path[] = "/tmp/psvr2-lighthouse-sync-XXXXXX";
-		REQUIRE(mkdtemp(path) != nullptr);
-		dir = path;
-		room_name = "/openhouse-room-test-" + std::to_string(getpid());
+		static int count = 0;
+		const std::string own = std::to_string(process_id());
+		const auto path = std::filesystem::temp_directory_path() /
+		                  ("psvr2-lighthouse-sync-" + own + "-" + std::to_string(count++));
+		REQUIRE(std::filesystem::create_directory(path));
+		dir = path.string();
+		room_name = SharedRoom::PREFIX + own;
 		stations = {
 		    station("LHB-0000000A", {-2.0, 2.3, -2.0}),
 		    station("LHB-0000000B", {2.0, 2.2, 1.8}),
@@ -265,7 +315,6 @@ struct Sim
 	~Sim()
 	{
 		psvr2_lighthouse_sync_reference(&ls, nullptr);
-		shm_unlink(room_name.c_str());
 		std::filesystem::remove_all(dir);
 	}
 
@@ -727,12 +776,8 @@ replay(const std::string &file, psvr2_lighthouse_sync *ls, const std::string &ro
 		return data;
 	};
 
-	const int fd = shm_open(room_name.c_str(), O_CREAT | O_RDWR, 0600);
-	REQUIRE(fd >= 0);
-	REQUIRE(ftruncate(fd, sizeof(openhouse_room)) == 0);
-	auto *room = (openhouse_room *)mmap(nullptr, sizeof(openhouse_room), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	REQUIRE(room != MAP_FAILED);
-	close(fd);
+	SharedRoom shared(room_name);
+	openhouse_room *room = shared.room;
 
 	FILE *track = getenv("TRACK") != nullptr ? fopen(getenv("TRACK"), "w") : nullptr;
 	int64_t told_us = 0;
@@ -778,7 +823,7 @@ replay(const std::string &file, psvr2_lighthouse_sync *ls, const std::string &ro
 			const std::vector<uint8_t> data = unhex(hex);
 			if (data.size() == sizeof(*room)) {
 				memcpy(room, data.data(), data.size());
-				room->pid = getpid();
+				room->pid = process_id();
 			}
 		} else if (kind == "L") {
 			int64_t t_us = 0;
@@ -795,9 +840,7 @@ replay(const std::string &file, psvr2_lighthouse_sync *ls, const std::string &ro
 				std::copy(leds.begin(), leds.end(), ld.begin() + (long)at + 3);
 			}
 			if (room->magic != 0) {
-				struct timespec ts;
-				clock_gettime(CLOCK_MONOTONIC, &ts);
-				room->beat = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+				room->beat = lhos::monotonic_s();
 			}
 			psvr2_lighthouse_sync_push_ld(ls, ld.data(), ld.size(), 0, t_us * 1000);
 			psvr2_lighthouse_sync_process(ls);
@@ -816,7 +859,6 @@ replay(const std::string &file, psvr2_lighthouse_sync *ls, const std::string &ro
 	if (track != nullptr) {
 		fclose(track);
 	}
-	munmap(room, sizeof(*room));
 	return psvr2_lighthouse_sync_get_alignment(ls, &out);
 }
 
@@ -834,7 +876,7 @@ TEST_CASE("PSVR2 lighthouse sync records what it needs to run again")
 	std::string file;
 	for (const auto &entry : std::filesystem::directory_iterator(sim.dir)) {
 		if (entry.path().filename().string().rfind("recording-", 0) == 0) {
-			file = entry.path();
+			file = entry.path().string();
 		} else {
 			std::filesystem::remove(entry.path());
 		}
@@ -845,6 +887,20 @@ TEST_CASE("PSVR2 lighthouse sync records what it needs to run again")
 	sim.restart();
 	xrt_pose found;
 	REQUIRE(replay(file, sim.ls, sim.room_name, found));
+	CHECK(sim.error() < 0.03);
+}
+
+// RECORD_TO=folder gets a recording of a simulated room, to feed something else with.
+TEST_CASE("Record a simulated room", "[.][record]")
+{
+	REQUIRE(getenv("RECORD_TO") != nullptr);
+	Sim sim;
+	psvr2_lighthouse_sync_reference(&sim.ls, nullptr);
+	const std::string own = std::exchange(sim.dir, getenv("RECORD_TO"));
+	sim.record = true;
+	sim.restart();
+	sim.dir = own;
+	sim.run(100);
 	CHECK(sim.error() < 0.03);
 }
 
@@ -871,16 +927,12 @@ TEST_CASE("Replay a recording from a real headset", "[.][replay]")
 TEST_CASE("PSVR2 lighthouse sync uses openhouse's room")
 {
 	Sim sim;
-	const int fd = shm_open(sim.room_name.c_str(), O_CREAT | O_RDWR, 0600);
-	REQUIRE(fd >= 0);
-	REQUIRE(ftruncate(fd, sizeof(openhouse_room)) == 0);
-	auto *room = (openhouse_room *)mmap(nullptr, sizeof(openhouse_room), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	REQUIRE(room != MAP_FAILED);
-	close(fd);
+	SharedRoom shared(sim.room_name);
+	openhouse_room *room = shared.room;
 
 	room->magic = OPENHOUSE_ROOM_MAGIC;
 	room->version = OPENHOUSE_ROOM_VERSION;
-	room->pid = getpid();
+	room->pid = process_id();
 	strcpy(room->room, "first");
 	room->count = (int)sim.stations.size();
 	for (size_t i = 0; i < sim.stations.size(); i++) {
@@ -898,9 +950,7 @@ TEST_CASE("PSVR2 lighthouse sync uses openhouse's room")
 		b.q[3] = q.z;
 	}
 	sim.each_frame = [&] {
-		struct timespec ts;
-		clock_gettime(CLOCK_MONOTONIC, &ts);
-		room->beat = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+		room->beat = lhos::monotonic_s();
 	};
 
 	room->settled = 0;
@@ -922,6 +972,4 @@ TEST_CASE("PSVR2 lighthouse sync uses openhouse's room")
 	sim.run(180);
 	CAPTURE(sim.error());
 	CHECK(sim.error() < 0.04);
-
-	munmap(room, sizeof(*room));
 }

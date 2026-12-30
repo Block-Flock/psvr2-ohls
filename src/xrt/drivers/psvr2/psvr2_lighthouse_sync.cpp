@@ -28,12 +28,7 @@
 #include "psvr2_lighthouse_aligner.hpp"
 #include "sync.h"
 
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -195,9 +190,7 @@ read_f64(const uint8_t *p)
 double
 monotonic_s()
 {
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+	return lhos::monotonic_s();
 }
 
 
@@ -678,39 +671,10 @@ private:
 	bool
 	read(openhouse_room &out, double now) const
 	{
-		const int fd = shm_open(name.c_str(), O_RDONLY | O_CLOEXEC, 0);
-		if (fd < 0) {
-			return false;
-		}
-		struct stat st;
-		void *map = MAP_FAILED;
-		// Reading past the end of the object would be fatal.
-		if (fstat(fd, &st) == 0 && st.st_uid == getuid() && st.st_size >= (off_t)sizeof(openhouse_room)) {
-			map = mmap(nullptr, sizeof(openhouse_room), PROT_READ, MAP_SHARED, fd, 0);
-		}
-		close(fd);
-		if (map == MAP_FAILED) {
-			return false;
-		}
-
-		// A seqlock, the copy is good only if nothing was written during it.
-		const uint32_t *seq = &static_cast<const openhouse_room *>(map)->seq;
-		bool ok = false;
-		for (int i = 0; i < 8 && !ok; i++) {
-			const uint32_t before = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
-			if ((before & 1) != 0) {
-				std::this_thread::yield();
-				continue;
-			}
-			memcpy(&out, map, sizeof(out));
-			__atomic_thread_fence(__ATOMIC_ACQUIRE);
-			ok = __atomic_load_n(seq, __ATOMIC_RELAXED) == before;
-		}
-		munmap(map, sizeof(openhouse_room));
+		const bool ok = lhos::RoomMap(name).copy(out, 8);
 
 		return ok && out.beat <= now && std::isfinite(out.beat) && out.magic == OPENHOUSE_ROOM_MAGIC && out.version == OPENHOUSE_ROOM_VERSION &&
-		       out.beat != 0 && now - out.beat < 2.0 && out.pid > 0 &&
-		       (kill(out.pid, 0) == 0 || errno == EPERM);
+		       out.beat != 0 && now - out.beat < 2.0 && lhos::process_alive(out.pid);
 	}
 };
 
@@ -824,6 +788,7 @@ struct psvr2_lighthouse_sync
 	// What was pushed and not yet handled.
 	std::mutex in_mutex;
 	FILE *recording = nullptr;
+	uint64_t recorded_bytes = 0, record_max_bytes = 0;
 	std::condition_variable in_cond;
 	bool stop = false;
 	bool have_cameras = false;
@@ -1290,6 +1255,7 @@ struct psvr2_lighthouse_sync
 	psvr2_lighthouse_sync(const psvr2_lighthouse_sync_params &params) : log_level(params.log_level)
 	{
 		diagnose = params.diagnose;
+		record_max_bytes = params.record_max_bytes;
 		if (params.record_dir != nullptr) {
 			open_recording(params.record_dir);
 		}
@@ -1309,7 +1275,7 @@ struct psvr2_lighthouse_sync
 
 		const std::string name = params.openhouse_room_name != nullptr
 		                             ? params.openhouse_room_name
-		                             : OPENHOUSE_ROOM_PATH_PREFIX + std::to_string(getuid());
+		                             : lhos::default_room_name();
 		room = std::make_unique<Room>(name, dir + "/openhouse_room", log);
 
 		only_manual = params.manual;
@@ -1531,8 +1497,14 @@ struct psvr2_lighthouse_sync
 		}
 		va_list args;
 		va_start(args, format);
-		vfprintf(recording, format, args);
+		const int written = vfprintf(recording, format, args);
 		va_end(args);
+		recorded_bytes += written > 0 ? (uint64_t)written : 0;
+		const size_t length = strlen(format);
+		if (record_max_bytes > 0 && recorded_bytes >= record_max_bytes && length > 0 && format[length - 1] == '\n') {
+			fclose(recording);
+			recording = nullptr;
+		}
 	}
 
 	void
@@ -1540,6 +1512,7 @@ struct psvr2_lighthouse_sync
 	{
 		for (size_t i = 0; recording != nullptr && i < size; i++) {
 			fprintf(recording, "%02x", data[i]);
+			recorded_bytes += 2;
 		}
 	}
 
@@ -1550,10 +1523,10 @@ private:
 		char name[64];
 		const time_t now = time(nullptr);
 		struct tm tm;
-		localtime_r(&now, &tm);
+		lhos::local_time(now, tm);
 		strftime(name, sizeof(name), "/recording-%Y%m%d-%H%M%S.txt", &tm);
 		const std::string path = dir + std::string(name);
-		recording = fopen(path.c_str(), "we");
+		recording = lhos::open_for_writing(path);
 		if (recording == nullptr) {
 			LS_WARN(this, "Lighthouse sync: can't record to %s: %s", path.c_str(), strerror(errno));
 			return;

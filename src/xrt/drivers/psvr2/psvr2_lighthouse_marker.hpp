@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
+#ifdef _WIN32
+#include <cstddef>
+namespace lhmarker {
+//! Only Linux desktop tools read the marker.
+class Marker {
+public:
+	bool active() const{return false;}
+	bool start(const char*) {return true;}
+	void clear(){}
+	bool write_line(const char*,size_t){return false;}
+};
+}
+#else
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -95,3 +108,4 @@ public:
 	}
 };
 }
+#endif

@@ -5,10 +5,14 @@ Copyright 2026, Block-Flock and contributors
 SPDX-License-Identifier: BSL-1.0
 -->
 
-**The camera based sync doesn't work on Windows yet.** There is nothing to download from here for Windows. This page has
-what you can use today, and what is missing.
+**There is a first test build of the camera based sync for SteamVR on Windows.** It is a small add-on next to Sony's driver,
+not the driver from this repo. It has passed tests with a simulated headset, but **has never run with a real PS VR2 on Windows**.
 
-## What works today
+- **Want to test it?** The [guide for testers](https://github.com/Block-Flock/psvr2-lhsync/blob/main/doc/windows.md) has the
+  download, what to try, and how to send us the logs.
+- **Just want to play?** Use a calibration tool for now, as below.
+
+## With a calibration tool
 
 On Windows the PS VR2 runs in SteamVR with Sony's app. You can use lighthouse devices next to it with a calibration tool. The
 steps come from these projects' own instructions. We only have Linux, so we haven't tried them with a PS VR2.
@@ -28,15 +32,14 @@ steps come from these projects' own instructions. We only have Linux, so we have
 
 [SpaceSync](https://github.com/shinyflvre/OpenVR-SpaceSync) is another tool for the second way. Use only one of them.
 
-## What is missing
+## Where it stands
 
 | Part | State |
 |---|---|
-| OpenHouse on Windows | Exists, and is made to share where the base stations are |
-| Moving lighthouse devices inside SteamVR | [QuestLHSync](https://github.com/CreoleVR/QuestLHSync) does this for other headsets |
-| Finding the alignment | Works on Linux. Mostly plain C++, not built for Windows yet |
-| Getting what the headset's cameras see | **Not solved.** Sony's driver has that data, and it isn't known yet how to read it next to it |
-| Someone to test it | **Needed** |
+| OpenHouse on Windows | Exists, and shares where the base stations are |
+| Finding the alignment | The same code as on Linux, builds and passes its tests on Windows |
+| Reading what the headset's cameras see | Written, tested with a stand-in for Sony's driver only |
+| Moving lighthouse devices in SteamVR | Written, tested with a stand-in for SteamVR only |
+| With a real headset | **Not tested. This is where you can help** |
 
-Do you have a PS VR2, base stations and Windows, and want to help test?
-[Open an issue](https://github.com/Block-Flock/psvr2-ohls/issues).
+The open question is whether the headset reports lights while no Sense controllers are on. Logs from testers will tell.
