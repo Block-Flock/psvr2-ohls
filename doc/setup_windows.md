@@ -5,13 +5,10 @@ Copyright 2026, Block-Flock and contributors
 SPDX-License-Identifier: BSL-1.0
 -->
 
-**There is a test build of the camera based sync for SteamVR on Windows.** It is a small add-on next to Sony's driver,
-not the driver from this repo. It has aligned
-for one tester with a real PS VR2 and two base stations, and drifted by some centimetres.
-
-- **Want to test it?** The [guide for testers](https://github.com/Block-Flock/psvr2-lhsync/blob/main/doc/windows.md) has the
-  download, what to try, and how to send us the logs.
-- **Just want to play?** Use a calibration tool for now, as below.
+**There is an add-on for SteamVR on Windows with the same camera based sync:
+[psvr2-lhsync](https://github.com/Block-Flock/psvr2-lhsync/releases/latest).** It sits next to Sony's driver, and is not the
+driver from this repo. The [guide](https://github.com/Block-Flock/psvr2-lhsync/blob/main/doc/windows.md) says how to install it.
+It is new, and has been used on one real setup so far. If it doesn't work for you, use a calibration tool, as below.
 
 ## With a calibration tool
 
@@ -39,8 +36,8 @@ steps come from these projects' own instructions. We only have Linux, so we have
 |---|---|
 | OpenHouse on Windows | Exists, and shares where the base stations are |
 | Finding the alignment | The same code as on Linux, builds and passes its tests on Windows |
-| Reading what the headset's cameras see | Worked for one tester, with PSVR2 Toolkit and the Sense controllers on |
-| Moving lighthouse devices in SteamVR | Worked for one tester |
-| Aligning with a real headset | Worked for one tester. **More testers are welcome** |
+| Reading what the headset's cameras see | Works on one real setup, with PSVR2 Toolkit and the Sense controllers on |
+| Moving lighthouse devices in SteamVR | Works on one real setup |
+| Aligning with a real headset | Works on one real setup. **Tell us how it goes on yours** |
 
-The open question is whether the headset also reports lights while no Sense controllers are on. Logs from testers will tell.
+The open question is whether the headset also reports lights while no Sense controllers are on. If you try it, tell us.
