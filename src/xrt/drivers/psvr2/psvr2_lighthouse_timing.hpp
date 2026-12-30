@@ -269,6 +269,9 @@ public:
 	 */
 	double first_leads = 0;
 
+	//! The space the headset is in doesn't turn or slide over time, so there's little to follow.
+	bool steady = false;
+
 	//! The letters 1.0 stations show, in lower case. Of a pair b flashes first, the other one is A or c. Empty if
 	//! not known.
 	std::map<std::string, char> letters;
@@ -1369,6 +1372,13 @@ private:
 		if (!good(best, named)) {
 			return;
 		}
+		// From one spot both ways round fit, so what was known before counts for more.
+		if (state == State::RECOVERING && stations.size() == 2 && seen_from(best) < 0.25 &&
+		    !same(best.s, now, 0.3, 10)) {
+			stats.waiting = "for a view from somewhere else";
+			tentative = false;
+			return;
+		}
 		for (const Answer &a : all) {
 			// Two stations fit the wrong way round nearly as well, but for how the spaces lean.
 			const double margin = best.seen_stations == 2 ? 24 : 14;
@@ -1657,7 +1667,9 @@ private:
 	{
 		const double dt = std::clamp(b.t1 - last_update, 0.0, 120.0);
 		last_update = std::max(last_update, b.t1);
-		const double q[9] = {0.03 / kDeg, 0.004, 0.002, 0.004, 0.002 / kDeg, 0.002 / kDeg, 0, 0, 0};
+		const double k = steady ? 0.3 : 1;
+		const double q[9] = {k * 0.03 / kDeg,  k * 0.004,        k * 0.002, k * 0.004,
+		                     k * 0.002 / kDeg, k * 0.002 / kDeg, 0,         0,         0};
 		for (int i = 0; i < 9; i++) {
 			P[i][i] += q[i] * q[i] * dt;
 		}

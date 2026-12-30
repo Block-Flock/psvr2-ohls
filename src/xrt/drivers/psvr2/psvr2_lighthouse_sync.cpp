@@ -1309,6 +1309,7 @@ struct psvr2_lighthouse_sync
 			aligner = std::make_unique<lhtiming::Aligner>(
 			    name, dir, params.exposure_us,
 			    [this](const std::string &s) { LS_INFO(this, "%s", s.c_str()); });
+			aligner->engine.steady = params.steady_space;
 		}
 
 		if (!params.manual) {

@@ -333,6 +333,7 @@ struct Sim
 		params.state_dir = dir.c_str();
 		params.openhouse_room_name = room_name.c_str();
 		params.record_dir = record ? dir.c_str() : nullptr;
+		params.steady_space = getenv("STEADY") != nullptr;
 		params.manual = true;
 		ls = psvr2_lighthouse_sync_create(&params);
 		REQUIRE(ls != nullptr);
@@ -1020,6 +1021,7 @@ TEST_CASE("Replay a recording from a real headset", "[.][replay]")
 	params.diagnose = true;
 	params.state_dir = sim.dir.c_str();
 	params.openhouse_room_name = sim.room_name.c_str();
+	params.steady_space = getenv("STEADY") != nullptr; // For ones from Windows.
 	params.manual = true;
 	sim.ls = psvr2_lighthouse_sync_create(&params);
 	xrt_pose found = XRT_POSE_IDENTITY;

@@ -50,6 +50,9 @@ struct psvr2_lighthouse_sync_params
 	//! Exposure of the LED detector if it was set, else 0. Decides how long a flash is seen for.
 	double exposure_us;
 
+	//! Set if what the head poses are in doesn't drift, as when something else already makes up for that.
+	bool steady_space;
+
 	//! Every now and then work out what makes the sightings not fit, and log it. Slow, for replaying recordings.
 	bool diagnose;
 
