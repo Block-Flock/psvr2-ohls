@@ -7,7 +7,7 @@ downloads when it is built. [The workflow](.github/workflows/openhouse.yml) runs
 [OpenHouse](https://github.com/YusufOzmen01/openhouse) is made by YusufOzmen01 and others, MIT. **This is an unofficial build of it**, so
 please don't report problems with it there without trying their own release first. It differs from that commit in two ways:
 
-- AVX2 and FMA are off, so that it runs on older processors too.
+- The driver is built three times, for processors with AVX2, with AVX and with SSE4. psvr2-ohls picks one when it starts.
 - It has no firmware in it. Use an official release to flash base stations or dongles.
 
 To move to another version, change `COMMIT` and push. Then put the new address and checksum in `cmake/BundleOpenHouse.cmake` on
