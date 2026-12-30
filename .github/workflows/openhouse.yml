@@ -11,18 +11,13 @@ env:
   COMMIT: e349aa7446c07c3538ee819d1a788c5980f0e9f8
   LIGHTHOUSE_HEADER_SHA256: 4ba763d111f90af32fa0203aa2a0ffbcc9f530155d0b9d8709ab60a0b011c023
 jobs:
-  build:
+  linux:
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        include:
-          - {cpu: sse4, flags: "-msse4.2 -mno-avx"}
-          - {cpu: avx, flags: "-mavx -mno-avx2 -mno-fma"}
-          - {cpu: avx2, flags: "-mavx2 -mfma"}
     steps:
       - name: Names
         run: |
-          echo "OPENHOUSE_BUILD_COMMIT=${COMMIT::7}-${{ matrix.cpu }}" >> "$GITHUB_ENV"
+          echo "TAG=openhouse-${COMMIT::7}" >> "$GITHUB_ENV"
+          echo "OPENHOUSE_BUILD_COMMIT=${COMMIT::7}-noavx2" >> "$GITHUB_ENV"
           echo "OPENHOUSE_FIRMWARES=none" >> "$GITHUB_ENV"
           echo "VCPKG_MAX_CONCURRENCY=4" >> "$GITHUB_ENV"
           echo "LH_VCPKG_ROOT=$GITHUB_WORKSPACE/vcpkg" >> "$GITHUB_ENV"
@@ -43,52 +38,26 @@ jobs:
           baseline=$(python3 -c "import json; print(json.load(open('openhouse/vcpkg.json'))['builtin-baseline'])")
           git clone -q https://github.com/microsoft/vcpkg.git "$LH_VCPKG_ROOT"
           git -C "$LH_VCPKG_ROOT" checkout -q "$baseline"
-      - name: Build for ${{ matrix.cpu }}
+      - name: Turn AVX2 and FMA off
         working-directory: openhouse
         run: |
-          sed -i 's/$<$<COMPILE_LANGUAGE:C,CXX>:-mavx2> $<$<COMPILE_LANGUAGE:C,CXX>:-mfma>/"$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${{ matrix.flags }}>"/' CMakeLists.txt
-          sed -i 's/-mavx2 -mfma/${{ matrix.flags }}/' cmake/triplets/x64-linux-static-release.cmake
+          sed -i 's/-mavx2/-mno-avx2/; s/-mfma/-mno-fma/' CMakeLists.txt cmake/triplets/x64-linux-static-release.cmake
           git diff
-          grep -q 'SHELL:${{ matrix.flags }}>' CMakeLists.txt
-          grep -q '"${{ matrix.flags }} -DEIGEN' cmake/triplets/x64-linux-static-release.cmake
+          test "$(git diff --numstat | wc -l)" = 2
       - name: Build and package
         run: openhouse/scripts/build-linux.sh
       - name: Tests
         run: ctest --test-dir openhouse/build-release --output-on-failure -j4
-      - name: Check the instructions
+      - name: Check that no AVX2 is left
         run: |
-          cat openhouse/dist/openhouse-linux-x64/VERSION.txt
-          objdump -d openhouse/dist/openhouse-linux-x64/driver_lighthouse.so > code.txt
-          avx=$(grep -cE '\bvmovaps\b' code.txt || true)
-          avx2=$(grep -cE '\b(vfmadd[0-9a-z]+|vperm2i128|vinserti128|vpermq)\b' code.txt || true)
-          echo "avx: $avx, avx2 and fma: $avx2"
-          case ${{ matrix.cpu }} in
-            sse4) test "$avx" = 0 && test "$avx2" = 0 ;;
-            avx) test "$avx" -gt 0 && test "$avx2" = 0 ;;
-            avx2) test "$avx2" -gt 0 ;;
-          esac
+          cd openhouse/dist
+          cat openhouse-linux-x64/VERSION.txt
+          ! objdump -d openhouse-linux-x64/driver_lighthouse.so | grep -qE '\b(vpbroadcast|vperm2i128|vfmadd|vinserti128|vpermq)'
+          sha256sum openhouse-linux-x64.tar.gz | tee openhouse-linux-x64.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.cpu }}
+          name: openhouse-linux-x64
           path: openhouse/dist/openhouse-linux-x64.tar.gz
-
-  release:
-    needs: build
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-      # Everything is the SSE4 build, which runs on all of them. The driver is also there for AVX and AVX2.
-      - name: Put them together
-        run: |
-          tar xzf sse4/openhouse-linux-x64.tar.gz
-          for cpu in avx avx2; do
-            mkdir "$cpu/x" "openhouse-linux-x64/$cpu"
-            tar xzf "$cpu/openhouse-linux-x64.tar.gz" -C "$cpu/x"
-            cp "$cpu/x/openhouse-linux-x64/driver_lighthouse.so" "openhouse-linux-x64/$cpu/"
-            ln -s ../lh-libs "openhouse-linux-x64/$cpu/lh-libs"
-          done
-          tar czf openhouse-linux-x64.tar.gz openhouse-linux-x64
-          sha256sum openhouse-linux-x64.tar.gz | tee openhouse-linux-x64.tar.gz.sha256
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,7 +65,7 @@ jobs:
           cat > notes.md <<EOF
           [OpenHouse](https://github.com/YusufOzmen01/openhouse) at commit [${COMMIT::7}](https://github.com/YusufOzmen01/openhouse/commit/$COMMIT), by YusufOzmen01 and others, MIT.
 
-          An unofficial build that psvr2-ohls downloads by itself. **You don't need to download anything here.** It has the driver for processors with AVX2, with AVX and with SSE4, and no firmware. [How it is built](https://github.com/$GITHUB_REPOSITORY/tree/openhouse-build).
+          An unofficial build that psvr2-ohls downloads by itself. **You don't need to download anything here.** AVX2 is off, so that it runs on older processors, and it has no firmware in it. [How it is built](https://github.com/$GITHUB_REPOSITORY/tree/openhouse-build).
           EOF
-          gh release create "openhouse-${COMMIT::7}-2" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "OpenHouse ${COMMIT::7} for psvr2-ohls, build 2" --notes-file notes.md \
-            openhouse-linux-x64.tar.gz openhouse-linux-x64.tar.gz.sha256
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "OpenHouse ${COMMIT::7} for psvr2-ohls" --notes-file notes.md \
+            openhouse/dist/openhouse-linux-x64.tar.gz openhouse/dist/openhouse-linux-x64.tar.gz.sha256
