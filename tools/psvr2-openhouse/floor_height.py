@@ -34,7 +34,7 @@ def validate(p):
     limited_y(p.position.y)
 
 def library_path():
-    prefix = Path(os.environ.get('PSVR2_ROOT', Path.home()/'psvr2-lhsync'))/'install'
+    prefix = Path(os.environ.get('PSVR2_ROOT', Path.home()/'psvr2-ohls'))/'install'
     for sub in ['lib', 'lib64', 'lib/x86_64-linux-gnu']:
         paths = sorted((prefix/sub).glob('libmonado.so*'))
         if paths:

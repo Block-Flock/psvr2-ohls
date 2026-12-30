@@ -658,6 +658,11 @@ if(XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE)
 			xrt-external-vdf
 			${CMAKE_DL_LIBS}
 		)
+	if(XRT_BUNDLE_OPENHOUSE)
+		target_compile_definitions(
+			drv_steamvr_lh PRIVATE XRT_OPENHOUSE_INSTALL_DIR="${XRT_OPENHOUSE_INSTALL_DIR}"
+			)
+	endif()
 	list(APPEND ENABLED_HEADSET_DRIVERS steamvr_lh)
 endif()
 

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <unordered_map>
 #include <memory>
 #include <optional>
@@ -45,6 +46,9 @@ class Context final : public xrt_tracking_origin,
 {
 public:
 	Settings settings;
+
+	//! Devices found from here on have no place in the system anymore, and nobody would destroy them.
+	std::atomic<bool> search_done{false};
 
 private:
 	Resources resources;

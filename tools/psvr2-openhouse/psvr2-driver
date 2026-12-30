@@ -31,13 +31,13 @@ from pathlib import Path
 
 HOME = Path.home()
 # PSVR2_ROOT holds install/ (the CMake install prefix), logs and recordings.
-ROOT = Path(os.environ.get("PSVR2_ROOT", HOME / "psvr2-lhsync"))
-UNIT = "psvr2-lhsync"
+ROOT = Path(os.environ.get("PSVR2_ROOT", HOME / "psvr2-ohls"))
+UNIT = "psvr2-ohls"
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
 GAZE = RUN / "psvr2-gaze.bin"
 SERVICE = ROOT / "install/bin/monado-service"
 RUNTIME = ROOT / "install/share/openxr/1/openxr_monado.json"
-OPENHOUSE = Path(os.environ.get("OPENHOUSE_PATH", HOME / "openhouse-linux-x64"))
+OPENHOUSE = Path(os.environ.get("OPENHOUSE_PATH", ROOT / "install/share/openhouse"))
 EXIT_FILE = ROOT / "psvr2-driver.exit"
 LATEST = ROOT / "logs/latest.log"
 READY_S = 45

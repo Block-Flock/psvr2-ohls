@@ -24,12 +24,42 @@ jobs:
       - name: Build as in doc/setup_linux.md
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_INSTALL_PREFIX=$HOME/psvr2-lhsync/install \
-            -DXRT_BUILD_PSVR2_PASSTHROUGH_LAYER=OFF | tee configure.log
+            -DCMAKE_INSTALL_PREFIX=$HOME/psvr2-ohls/install | tee configure.log
           grep -E "DRIVER_PSVR2: +ON" configure.log
           grep -E "DRIVER_STEAMVR_LIGHTHOUSE: +ON" configure.log
           ninja -C build install
-          test -x $HOME/psvr2-lhsync/install/bin/monado-service
-          test -f $HOME/psvr2-lhsync/install/share/openxr/1/openxr_monado.json
+          test -x $HOME/psvr2-ohls/install/bin/monado-service
+          test -f $HOME/psvr2-ohls/install/share/openxr/1/openxr_monado.json
+          grep -E "DRIVER_SOLARXR: +ON" configure.log
+          test -f $HOME/psvr2-ohls/install/share/openhouse/driver_lighthouse.so
+      - name: Play a recording through the OpenHouse that comes with it
+        run: |
+          git clone -q --depth 1 -b v1.0.5 --filter=blob:none --sparse https://github.com/YusufOzmen01/openhouse "$RUNNER_TEMP/openhouse"
+          cd "$RUNNER_TEMP/openhouse"
+          git sparse-checkout set tests/data/captures/ms-n2-all
+          mkdir -p -m 700 "$RUNNER_TEMP/run"
+          XDG_RUNTIME_DIR="$RUNNER_TEMP/run" LH_REPLAY=$PWD/tests/data/captures/ms-n2-all/input.lhraw \
+            timeout 100 "$GITHUB_WORKSPACE/build/tests/openhouse_replay"
       - name: Align simulated base stations
         run: build/tests/tests_psvr2_lighthouse_sync
+
+  envision:
+    # The commands of Envision 3.2, with nothing but the repo changed in its lighthouse profile.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the packages from doc/setup_linux.md
+        run: |
+          sudo apt-get update
+          sed -n '/^sudo apt install/,/^```/p' doc/setup_linux.md | sed '/^```/d; s/apt install/apt-get install -y/' > "$RUNNER_TEMP/packages.sh"
+          bash -e "$RUNNER_TEMP/packages.sh"
+      - name: Build like Envision
+        run: |
+          PREFIX=$HOME/envision/prefix
+          cmake -B build -S . -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DXRT_HAVE_SYSTEM_CJSON=NO -DCMAKE_LIBDIR=$PREFIX/lib -DCMAKE_INSTALL_PREFIX=$PREFIX \
+            "-DCMAKE_C_FLAGS=-Wl,-rpath='$PREFIX/lib'" "-DCMAKE_CXX_FLAGS=-Wl,-rpath='$PREFIX/lib'"
+          cmake --build build
+          cmake --install build
+          test -x $PREFIX/bin/monado-service
+          test -f $PREFIX/share/openhouse/driver_lighthouse.so

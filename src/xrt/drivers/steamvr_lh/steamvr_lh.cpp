@@ -152,12 +152,21 @@ find_steamvr_install()
 	return std::string();
 }
 
-//! Returns the path given in OPENHOUSE_PATH, empty if it is not set.
+//! Returns the path given in OPENHOUSE_PATH, else the one installed with Monado. Empty if there is neither, or for "none".
 std::string
 get_openhouse_path()
 {
 	const char *path = debug_get_option_openhouse_path();
-	return path != nullptr ? std::string(path) : std::string();
+	if (path != nullptr && path[0] != '\0') {
+		return std::string(path) == "none" ? std::string() : std::string(path);
+	}
+#ifdef XRT_OPENHOUSE_INSTALL_DIR
+	std::error_code ec;
+	if (std::filesystem::exists(XRT_OPENHOUSE_INSTALL_DIR "/driver_lighthouse" OVR_PLAT_EXT, ec)) {
+		return XRT_OPENHOUSE_INSTALL_DIR;
+	}
+#endif
+	return std::string();
 }
 
 //! Find the driver library in OPENHOUSE_PATH, empty if there is none.
@@ -500,6 +509,10 @@ Context::TrackedDeviceAdded(const char *pchDeviceSerialNumber,
                             vr::ITrackedDeviceServerDriver *pDriver)
 {
 	CTX_INFO("New device added: %s", pchDeviceSerialNumber);
+	if (search_done && eDeviceClass != vr::TrackedDeviceClass_TrackingReference) {
+		CTX_WARN("%s was turned on too late to be used. Restart the driver while it is on", pchDeviceSerialNumber);
+		return false;
+	}
 	switch (eDeviceClass) {
 	case vr::TrackedDeviceClass_HMD: {
 		CTX_INFO("Found lighthouse HMD: %s", pchDeviceSerialNumber);
@@ -1074,7 +1087,7 @@ steamvr_lh_create_devices(struct xrt_prober *xp, struct xrt_system_devices **out
 		if (openhouse_driver.empty()) {
 			// Don't fall back to Valve's driver, that would hide the mistake.
 			U_LOG_IFL_E(level,
-			            "OPENHOUSE_PATH is set, but there is no driver_lighthouse" OVR_PLAT_EXT " in %s",
+			            "There is no driver_lighthouse" OVR_PLAT_EXT " in OPENHOUSE_PATH, %s",
 			            openhouse_path.c_str());
 			return xrt_result::XRT_ERROR_DEVICE_CREATION_FAILED;
 		}
@@ -1162,6 +1175,7 @@ steamvr_lh_create_devices(struct xrt_prober *xp, struct xrt_system_devices **out
 		}
 		std::this_thread::sleep_for(20ms);
 	}
+	svrs->ctx->search_done = true;
 	U_LOG_IFL_I(level, "Device search time complete.");
 
 	if (out_xsysd == NULL || *out_xsysd != NULL) {

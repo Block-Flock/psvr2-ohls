@@ -382,7 +382,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			PSVR2_DEBUG(pb, "Failed to create lighthouse devices (result=%d)", lighthouse_result);
 		}
 	} else {
-		PSVR2_DEBUG(pb, "STEAMVR_LH_ENABLE and OPENHOUSE_PATH not set, skipping lighthouse devices");
+		PSVR2_DEBUG(pb, "Lighthouse devices are turned off, or there is no driver for them");
 	}
 #endif
 
@@ -393,7 +393,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 
 #ifdef XRT_BUILD_DRIVER_SOLARXR
 	if (debug_get_bool_option_psvr2_solarxr_enable() && !psvr2_solarxr_append(xsysd, tbrh->head)) {
-		PSVR2_ERROR(pb, "SolarXR not attached; keeping existing devices");
+		PSVR2_ERROR(pb, "No body tracking from SlimeVR. To use it, start SlimeVR first and then restart this driver");
 	}
 #endif
 	return XRT_SUCCESS;

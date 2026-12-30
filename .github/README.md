@@ -1,71 +1,107 @@
-# PS VR2 + lighthouse sync for Linux
+# psvr2-ohls
 
-Use SteamVR base stations, trackers and lighthouse controllers together with a PS VR2 on Linux. The headset's own
-tracking cameras see the flashes of the base stations, and this driver uses them to line the two tracking spaces up and
-keep them lined up while you play. No tracker on your head, no manual calibration.
+**PS VR2 + OpenHouse + lighthouse sync, in one driver for Linux.** Play with a PS VR2, Index controllers or other SteamVR
+controllers and trackers, and SlimeVR full body tracking, all in the same space. Paste one link into Envision, build, start.
 
-It is a fork of [Monado](https://monado.freedesktop.org/), on top of Beyley Cardellio's PS VR2 driver, and works with
-[OpenHouse](https://github.com/YusufOzmen01/openhouse).
+```
+https://github.com/Block-Flock/psvr2-ohls
+```
 
-**Status: early.** It was tuned on one person's recordings and has been used live with one headset in one room, with three
-1.0 base stations. Reports from other setups are very welcome.
+It is a complete [Monado](https://monado.freedesktop.org/), on top of Beyley Cardellio's PS VR2 driver, with everything
+below already turned on.
+
+## Quick start with Envision
+
+1. In [Envision](https://gitlab.com/gabmus/envision)'s main menu, turn on **Developer mode**.
+2. Choose the profile **Lighthouse Driver - Envision Default** and press the edit button. Envision offers to make a copy: say yes.
+3. Paste the link above into **XR Service Repo**. Leave the rest alone, and save.
+4. Press **Build profile**. OpenHouse is downloaded and installed as part of it.
+5. Turn on your base stations and controllers, open SlimeVR if you use it, and press **Start**.
+
+The [full guide](../doc/setup_envision.md) has what you need first, launch options, and what to do if something is wrong.
+Without Envision: [from a terminal](../doc/setup_linux.md).
+
+## What's in it
+
+| | | |
+|---|---|---|
+| **PS VR2 headset** | Display, its own inside-out tracking, brightness, headset rumble (off unless you turn it on) | on |
+| **Lighthouse controllers and trackers** | Index, Vive and Tundra, through [OpenHouse](../doc/openhouse.md) 1.0.5, which the build fetches from its own release page. SteamVR isn't needed for tracking | on |
+| **Lighthouse sync** | The headset's cameras see your base stations flash, and line both tracking spaces up while you play. No tracker on your head, no manual calibration. [How it works](../doc/psvr2_lighthouse_sync.md) | on |
+| **SlimeVR body tracking, through SolarXR** | Your slimes show up as trackers in games, and SlimeVR gets your head position. No SteamVR driver needed. [How to connect it](../doc/slimevr.md) | on |
+| **PS VR2 Sense controllers** | Work over Bluetooth, with rumble. If they are connected, they are your hands instead of the lighthouse controllers | on |
+| **Eye tracking** | Gaze for games that use it, and a [calibration](../doc/psvr2_eye_calibration.md) for your own eyes | on |
+| **Eye camera pictures** | For face tracking software such as Baballonia. The plugin for it is in [`tools/baballonia-monado`](../tools/baballonia-monado) | on |
+| **Headset camera view** | [See-through](../doc/psvr2_see_through.md) drawn by the headset itself | `PSVR2_SEE_THROUGH=1` |
+| **Passthrough in games and WayVR** | [A layer](../PSVR2_PASSTHROUGH.md) that shows the cameras behind other things. Needs Rust | CMake flag `XRT_BUILD_PSVR2_PASSTHROUGH_LAYER=ON` |
+| **Helpers** | Start and stop from a terminal, move the floor, serve the eye pictures: [`tools/psvr2-openhouse`](../tools/psvr2-openhouse) | |
+
+Not in it: the OpenHouse firmware flashing (use OpenHouse's own tools, they are installed in `share/openhouse`), SlimeVR
+itself, and xrizer for SteamVR games, which Envision sets up for you.
+
+### The settings it comes with
+
+They are the ones it is really used with, all in one file:
+[`psvr2_ohls_defaults.h`](../src/xrt/targets/service/psvr2_ohls_defaults.h). Each is an environment variable, so you can
+change it in your Envision profile. The one you're most likely to want: `XRT_COMPOSITOR_SCALE_PERCENTAGE` is `155`, which is
+sharp but heavy. Try `100` to `140` if games are slow.
+
+## What it works with
+
+**Status: early.** The same driver and settings are used by one person with one headset, in one room, with three 1.0 base
+stations, Index controllers and six SlimeVR trackers in VRChat. That is with a newer development build of OpenHouse, and started
+from a script. This package, with OpenHouse 1.0.5 built in, passed its tests without a headset, but nobody has worn it yet.
+Reports are very welcome.
 
 | | |
 |---|---|
-| PS VR2 on Linux (PC adapter or a GPU that drives it directly) | yes |
-| 1.0 base stations, 2 to 4 of them | yes. 2 were tested on recordings with one station taken out, 4 only in simulation |
+| PS VR2 on Linux, on a PC adapter or a graphics card that drives it directly | yes, used on an NVIDIA RTX 3080. AMD and Intel are untested |
+| 1.0 base stations, 2 to 4 of them | yes. 3 in real use, 2 tested on recordings with one taken out, 4 only in simulation |
 | 1.0 stations with stock firmware | simulation only |
-| 2.0 base stations | experimental, with the older and slower method, simulation only |
-| Windows | not yet, [what to use meanwhile](../doc/setup_windows.md) |
-
-## How well it works
-
-The same 28 recorded sessions, played through the old method and the new one:
-
-| | Old | New |
-|---|---|---|
-| Sessions that ever aligned | 20 | 28 |
-| Median time to first alignment | 168 s | 41 s |
-| Aligned within a minute | 0 | 19 |
-| Average share of a session spent aligned | 46 % | 84 % |
-| Median miss, measured at the base stations | 3.8 cm | 0.9 cm |
-
-17 of the 28 sessions were never used for tuning. All are from one room and one headset. The times only count sessions that
-aligned, and the miss is from the 19 sessions where both methods could be scored. The old method ran without the
-optional switches that were in daily use, three long sessions were left out because the old method's runs weren't
-finished, and five more had no usable flashes or station positions.
+| 2.0 base stations | experimental, with an older and slower method, simulation only |
+| SlimeVR | yes, used with 21.1.0 in VRChat |
+| Windows | no. [What to use there](../doc/setup_windows.md) |
 
 Known limits:
 
+- Controllers, trackers and SlimeVR have to be on before you press Start.
 - While you sit still with two stations at eye level, devices can be 15 to 35 cm off until you move your head.
-- A few cold starts locked on more than 40 cm off in replays: about 1 in 240 with three stations, 6 in 430 with two. It
+- In replays, a few cold starts locked on more than 40 cm off: about 1 in 240 with three stations, 6 in 430 with two. It
   keeps checking itself, and should correct that.
 
-## Setup
+How well the sync does in numbers is in [psvr2-lhsync](https://github.com/Block-Flock/psvr2-lhsync), which has only that part,
+for use in other projects.
+
+## Where things are
 
 | | |
 |---|---|
-| [**Linux**](../doc/setup_linux.md) | Build it and start it from a terminal |
-| [**Linux with Envision**](../doc/setup_envision.md) | The same from a window, with VRChat and other SteamVR games set up for you |
-| [**Windows**](../doc/setup_windows.md) | The sync doesn't work there yet. What you can use meanwhile |
+| `src/xrt/drivers/psvr2` | The headset, and the lighthouse sync (`psvr2_lighthouse_*`) |
+| `src/xrt/drivers/steamvr_lh` | Loads OpenHouse, or Valve's lighthouse driver |
+| `src/xrt/drivers/solarxr` | The connection to SlimeVR |
+| `src/xrt/drivers/pssense` | Sense controllers |
+| `src/xrt/targets/common/target_builder_psvr2.c` | Puts all of these together |
+| `cmake/BundleOpenHouse.cmake` | Which OpenHouse is fetched, and its checksum |
+| `src/xrt/passthrough` | The passthrough layer |
+| `tests`, `.github/workflows` | Checks that run on every change, without a headset |
 
-How the sync works, its options, and what to do if it doesn't align:
-[doc/psvr2_lighthouse_sync.md](../doc/psvr2_lighthouse_sync.md). About OpenHouse: [doc/openhouse.md](../doc/openhouse.md).
+The rest is Monado. Its own readme is [here](../README.md).
 
 ## Reporting a problem
 
-Open an issue with your base stations (1.0 or 2.0, how many, which firmware) and the `lighthouse:` lines of the log. Logs
-and recordings hold the serial numbers of your devices and the layout of your room, so look before you post them.
+Open an issue with your base stations (1.0 or 2.0, how many, which firmware) and the `lighthouse:` lines of the log. Logs hold
+the serial numbers of your devices, so look before you post them.
 
 ## Credits and licences
 
-- [Monado](https://gitlab.freedesktop.org/monado/monado) and its contributors, BSL-1.0. The original readme is
-  [here](../README.md).
+- [Monado](https://gitlab.freedesktop.org/monado/monado) and its contributors, BSL-1.0, with the SolarXR driver.
 - The PS VR2 driver by Beyley Cardellio, Joel Valenciano and others.
+- [OpenHouse](https://github.com/YusufOzmen01/openhouse) by YusufOzmen01, MIT. Downloaded from there when you build, with its
+  licences.
 - [QuestLHSync](https://github.com/CreoleVR/QuestLHSync) by CreoleVR and
-  [YusufOzmen01's fork](https://github.com/YusufOzmen01/QuestLHSync), MIT: the idea, and the solver still used for 2.0
-  stations.
-- [OpenHouse](https://github.com/YusufOzmen01/openhouse) by YusufOzmen01, MIT. Not included, get it from there.
+  [YusufOzmen01's fork](https://github.com/YusufOzmen01/QuestLHSync), MIT: the idea, and the solver still used for 2.0 stations.
+- [PSVR2-DriverKit](https://github.com/mkooner/PSVR2-DriverKit) by Mehrab Kooner: the eye calibration.
 - [xr_passthrough_layer](https://github.com/yshui/xr_passthrough_layer) by Yuxuan Shui, MIT.
+- [SlimeVR](https://github.com/SlimeVR/SlimeVR-Server), which this only talks to.
 
-New code here is BSL-1.0 like Monado, and was largely written with Claude. Not affiliated with Sony or Valve.
+New code here is BSL-1.0 like Monado, and was largely written with Claude. Not affiliated with Sony, Valve or SlimeVR.

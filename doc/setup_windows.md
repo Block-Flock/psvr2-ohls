@@ -39,4 +39,4 @@ steps come from these projects' own instructions. We only have Linux, so we have
 | Someone to test it | **Needed** |
 
 Do you have a PS VR2, base stations and Windows, and want to help test?
-[Open an issue](https://github.com/Block-Flock/psvr2-lhsync/issues).
+[Open an issue](https://github.com/Block-Flock/psvr2-ohls/issues).

@@ -446,8 +446,8 @@ option(XRT_FEATURE_OPENXR_LAYER_FB_DEPTH_TEST "Enable XR_FB_composition_layer_de
 option(XRT_FEATURE_OPENXR_LAYER_FB_PASSTHROUGH "Enable XR_FB_passthrough" OFF)
 option(
 	XRT_BUILD_PSVR2_PASSTHROUGH_LAYER
-	"Build and install the bundled PSVR2 passthrough OpenXR API layer"
-	ON
+	"Build and install the bundled PSVR2 passthrough OpenXR API layer, needs Rust"
+	OFF
 	)
 option(
 	XRT_INSTALL_PSVR2_PASSTHROUGH_USER_MANIFEST
@@ -600,6 +600,20 @@ endif()
 ###
 # Descend into the source
 ###
+
+# Install OpenHouse with Monado, only released for x86-64 Linux.
+set(_bundle_openhouse OFF)
+if(XRT_BUILD_DRIVER_PSVR2
+   AND XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+	)
+	set(_bundle_openhouse ON)
+endif()
+option(XRT_BUNDLE_OPENHOUSE "Download OpenHouse and install it with Monado" ${_bundle_openhouse})
+if(XRT_BUNDLE_OPENHOUSE)
+	include(BundleOpenHouse)
+endif()
 
 add_subdirectory(src)
 add_subdirectory(doc)
@@ -761,6 +775,7 @@ message(STATUS "#    DRIVER_WMR:                  ${XRT_BUILD_DRIVER_WMR}")
 message(STATUS "#    DRIVER_XREAL_AIR:            ${XRT_BUILD_DRIVER_XREAL_AIR}")
 message(STATUS "#    DRIVER_STEAMVR_LIGHTHOUSE:   ${XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE}")
 message(STATUS "#    DRIVER_SOLARXR:              ${XRT_BUILD_DRIVER_SOLARXR}")
+message(STATUS "#    BUNDLE_OPENHOUSE:            ${XRT_BUNDLE_OPENHOUSE}")
 message(STATUS "#####----- Config -----#####")
 # cmake-format: on
 

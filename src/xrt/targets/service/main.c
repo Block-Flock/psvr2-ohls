@@ -24,6 +24,8 @@
 
 #include "target_lists.h"
 
+#include "psvr2_ohls_defaults.h"
+
 DEBUG_GET_ONCE_BOOL_OPTION(exit_on_disconnect, "IPC_EXIT_ON_DISCONNECT", false)
 
 
@@ -37,6 +39,8 @@ main(int argc, char *argv[])
 #ifdef XRT_OS_WINDOWS
 	u_win_try_privilege_or_priority_from_args(U_LOGGING_INFO, argc, argv);
 #endif
+
+	psvr2_ohls_set_defaults();
 
 	u_trace_marker_init();
 	u_metrics_init();

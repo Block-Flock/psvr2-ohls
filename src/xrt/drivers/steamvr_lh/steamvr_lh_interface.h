@@ -44,7 +44,7 @@ steamvr_lh_is_enabled(void);
 /*!
  * Creates the steamvr system devices.
  *
- * Loads OpenHouse's driver if OPENHOUSE_PATH is set, Valve's from the SteamVR
+ * Loads OpenHouse's driver if it is installed or OPENHOUSE_PATH is set, Valve's from the SteamVR
  * install otherwise.
  *
  * @ingroup drv_steamvr_lh

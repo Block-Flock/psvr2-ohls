@@ -12,7 +12,7 @@ which station is which.
 ## Using it
 
 1. Remove any playspace calibration you made by hand for these devices, such as with motoc. It would be added on top.
-2. Start Monado with `STEAMVR_LH_ENABLE=1 PSVR2_LIGHTHOUSE_SYNC=1 PSVR2_LOG=info`.
+2. Start the driver. This is on by default.
 3. Wear the headset and at least one tracker, or hold a controller, and look and walk around the room.
 
 At first the devices are where they are without this. Usually within a minute the log says `lighthouse: LOCKED`, and the
@@ -29,7 +29,7 @@ made for:
 
 | Variable | Default | |
 |---|---|---|
-| `PSVR2_LIGHTHOUSE_SYNC` | `false` | Turns it on. |
+| `PSVR2_LIGHTHOUSE_SYNC` | `1` | `0` turns it off. |
 | `PSVR2_LIGHTHOUSE_SYNC_EXPOSURE_US` | `0` | Exposure of the cameras' LED detector, 100 to 2000, with the gain that Sony's driver uses. 0 leaves both as the headset has them. A longer one sees more flashes. |
 | `PSVR2_LH_METHOD` | | `old` uses the method from before the timing based one. |
 | `PSVR2_LIGHTHOUSE_SYNC_RECORD` | | A directory to record what the headset's cameras and the tracking saw to, with the bright spots but no pictures. `REPLAY=<file> tests_psvr2_lighthouse_sync "[replay]"` runs it again without a headset. |

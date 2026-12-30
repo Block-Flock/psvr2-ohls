@@ -1,8 +1,10 @@
 # PSVR2 passthrough build
 
 This branch contains the PSVR2 camera producer and the OpenXR passthrough API
-layer in one Monado tree. A normal CMake build installs both components, so an
-Envision build does not need a separate layer checkout or submodule.
+layer in one Monado tree, so an Envision build does not need a separate layer
+checkout or submodule. The layer needs Rust and is off by default. Turn it on with
+`-DXRT_BUILD_PSVR2_PASSTHROUGH_LAYER=ON`, in Envision under **XR Service CMake
+Flags**.
 
 ## Installed components
 
