@@ -38,7 +38,7 @@ You need an x86-64 PC and a distribution about as new as Ubuntu 24.04 or Debian 
 ## 3. Build it
 
 Press **Build profile**. If Envision says that something is missing, install what it lists and press it again. The first build
-takes a while, and downloads OpenHouse (27 MB).
+takes a while, and downloads OpenHouse (26 MB).
 
 If it then says **Capabilities not set**, press **Set capabilities**. It avoids stutter.
 

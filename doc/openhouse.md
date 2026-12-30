@@ -12,8 +12,7 @@ without Valve's driver, and without SteamVR being installed.
 
 ## Use
 
-Nothing to do: the build downloads release 1.0.5 from OpenHouse's own page, checks it, and installs it in `share/openhouse`
-below the install prefix. The driver looks there by itself. Its other programs, such as the viewer and the dongle manager,
+Nothing to do: the build downloads it, checks it, and installs it in `share/openhouse` below the install prefix. The driver looks there by itself. Its other programs, such as the viewer and the dongle manager,
 are in `share/openhouse/apps`.
 
 - `OPENHOUSE_PATH` uses another one: the folder with `driver_lighthouse.so` in it, or that file. With a wrong path no
@@ -27,11 +26,18 @@ are in `share/openhouse/apps`.
 Lighthouse devices are in OpenHouse's room, the headset is in its own. See
 @ref psvr2-lighthouse-sync to line the two up.
 
-## CPUs without AVX2
+## Which version it is
 
-Release 1.0.5, the one that comes with this, has no AVX2 or FMA code. Commit 3e3aa6c (2026-12-23), after that
-release, turns both on, and a build with them crashes on a CPU without AVX2. Build
-newer versions like this:
+Commit [e349aa7](https://github.com/YusufOzmen01/openhouse/commit/e349aa7446c07c3538ee819d1a788c5980f0e9f8) of 28 December
+2026, 371 commits after release 1.0.5. It is the one this driver is used with.
+
+- It is an unofficial build. GitHub makes it with OpenHouse's own scripts, from
+  [this recipe](https://github.com/Block-Flock/psvr2-ohls/tree/openhouse-build).
+- AVX2 and FMA are off. OpenHouse turns them on since 3e3aa6c (2026-12-23), and then crashes on older processors.
+- It has no firmware in it. To flash base stations or a dongle, use an
+  [official release](https://github.com/YusufOzmen01/openhouse/releases).
+
+Release 1.0.5 works too, with `OPENHOUSE_PATH`. To build another version for an older processor:
 
 ```sh
 git clone --recursive https://github.com/YusufOzmen01/openhouse

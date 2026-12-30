@@ -26,7 +26,7 @@ Without Envision: [from a terminal](../doc/setup_linux.md).
 | | | |
 |---|---|---|
 | **PS VR2 headset** | Display, its own inside-out tracking, brightness, headset rumble (off unless you turn it on) | on |
-| **Lighthouse controllers and trackers** | Index, Vive and Tundra, through [OpenHouse](../doc/openhouse.md) 1.0.5, which the build fetches from its own release page. SteamVR isn't needed for tracking | on |
+| **Lighthouse controllers and trackers** | Index, Vive and Tundra, through [OpenHouse](../doc/openhouse.md), which comes with it. It is the development version from 28 December 2026, much newer than release 1.0.5. SteamVR isn't needed for tracking | on |
 | **Lighthouse sync** | The headset's cameras see your base stations flash, and line both tracking spaces up while you play. No tracker on your head, no manual calibration. [How it works](../doc/psvr2_lighthouse_sync.md) | on |
 | **SlimeVR body tracking, through SolarXR** | Your slimes show up as trackers in games, and SlimeVR gets your head position. No SteamVR driver needed. [How to connect it](../doc/slimevr.md) | on |
 | **PS VR2 Sense controllers** | Work over Bluetooth, with rumble. If they are connected, they are your hands instead of the lighthouse controllers | on |
@@ -36,7 +36,7 @@ Without Envision: [from a terminal](../doc/setup_linux.md).
 | **Passthrough in games and WayVR** | [A layer](../PSVR2_PASSTHROUGH.md) that shows the cameras behind other things. Needs Rust | CMake flag `XRT_BUILD_PSVR2_PASSTHROUGH_LAYER=ON` |
 | **Helpers** | Start and stop from a terminal, move the floor, serve the eye pictures: [`tools/psvr2-openhouse`](../tools/psvr2-openhouse) | |
 
-Not in it: the OpenHouse firmware flashing (use OpenHouse's own tools, they are installed in `share/openhouse`), SlimeVR
+Not in it: firmware for base stations and dongles (get [OpenHouse's own release](https://github.com/YusufOzmen01/openhouse/releases) to flash those), SlimeVR
 itself, and xrizer for SteamVR games, which Envision sets up for you.
 
 ### The settings it comes with
@@ -49,8 +49,8 @@ sharp but heavy. Try `100` to `140` if games are slow.
 ## What it works with
 
 **Status: early.** The same driver and settings are used by one person with one headset, in one room, with three 1.0 base
-stations, Index controllers and six SlimeVR trackers in VRChat. That is with a newer development build of OpenHouse, and started
-from a script. This package, with OpenHouse 1.0.5 built in, passed its tests without a headset, but nobody has worn it yet.
+stations, Index controllers and six SlimeVR trackers in VRChat, with the same version of OpenHouse. There it is built by hand and
+started from a script. This package passed its tests without a headset, but nobody has worn it yet.
 Reports are very welcome.
 
 | | |
@@ -96,8 +96,8 @@ the serial numbers of your devices, so look before you post them.
 
 - [Monado](https://gitlab.freedesktop.org/monado/monado) and its contributors, BSL-1.0, with the SolarXR driver.
 - The PS VR2 driver by Beyley Cardellio, Joel Valenciano and others.
-- [OpenHouse](https://github.com/YusufOzmen01/openhouse) by YusufOzmen01, MIT. Downloaded from there when you build, with its
-  licences.
+- [OpenHouse](https://github.com/YusufOzmen01/openhouse) by YusufOzmen01, MIT. What comes with this is an
+  [unofficial build](https://github.com/Block-Flock/psvr2-ohls/tree/openhouse-build) of it, with its licences.
 - [QuestLHSync](https://github.com/CreoleVR/QuestLHSync) by CreoleVR and
   [YusufOzmen01's fork](https://github.com/YusufOzmen01/QuestLHSync), MIT: the idea, and the solver still used for 2.0 stations.
 - [PSVR2-DriverKit](https://github.com/mkooner/PSVR2-DriverKit) by Mehrab Kooner: the eye calibration.

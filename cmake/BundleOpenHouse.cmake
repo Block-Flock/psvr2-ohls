@@ -1,15 +1,16 @@
 # Copyright 2026, Block-Flock and contributors
 # SPDX-License-Identifier: BSL-1.0
 
-# Gets a release of OpenHouse (https://github.com/YusufOzmen01/openhouse, MIT) from its own release page, checks it, and
-# installs it next to Monado, so that lighthouse devices work without setting OPENHOUSE_PATH.
+# Gets OpenHouse (https://github.com/YusufOzmen01/openhouse, MIT), checks it, and installs it next to Monado, so that
+# lighthouse devices work without setting OPENHOUSE_PATH.
 #
-# To use another release: change the version and the hash, which the release page lists.
+# It is the commit that psvr2-ohls is used with, which is newer than OpenHouse's last release. GitHub builds it from the
+# recipe in the openhouse-build branch. To use another one, change the version and the hash.
 
-set(XRT_OPENHOUSE_VERSION "1.0.5")
-set(XRT_OPENHOUSE_SHA256 "9927ce48099dce1e96044d117672b3725e8401286bd91ba51ecb8163a430974a")
+set(XRT_OPENHOUSE_VERSION "e349aa7")
+set(XRT_OPENHOUSE_SHA256 "917a96fbb2d5f376d95c5390b2ec6bbbdaf753b32a84cf47cefd2f4193334476")
 set(XRT_OPENHOUSE_URL
-    "https://github.com/YusufOzmen01/openhouse/releases/download/v${XRT_OPENHOUSE_VERSION}/openhouse-linux-x64.tar.gz"
+    "https://github.com/Block-Flock/psvr2-ohls/releases/download/openhouse-${XRT_OPENHOUSE_VERSION}/openhouse-linux-x64.tar.gz"
 	)
 
 set(_openhouse_dir "${CMAKE_BINARY_DIR}/openhouse-${XRT_OPENHOUSE_VERSION}")
