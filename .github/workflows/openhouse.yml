@@ -1,0 +1,71 @@
+# Copyright 2026, Block-Flock and contributors
+# SPDX-License-Identifier: BSL-1.0
+# Builds one commit of OpenHouse with its own scripts, the way its own CI does, and releases the Linux package.
+name: OpenHouse package
+on:
+  push:
+    branches: [openhouse-build]
+permissions:
+  contents: write
+env:
+  COMMIT: e349aa7446c07c3538ee819d1a788c5980f0e9f8
+  LIGHTHOUSE_HEADER_SHA256: 4ba763d111f90af32fa0203aa2a0ffbcc9f530155d0b9d8709ab60a0b011c023
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Names
+        run: |
+          echo "TAG=openhouse-${COMMIT::7}" >> "$GITHUB_ENV"
+          echo "OPENHOUSE_BUILD_COMMIT=${COMMIT::7}-noavx2" >> "$GITHUB_ENV"
+          echo "OPENHOUSE_FIRMWARES=none" >> "$GITHUB_ENV"
+          echo "VCPKG_MAX_CONCURRENCY=4" >> "$GITHUB_ENV"
+          echo "LH_VCPKG_ROOT=$GITHUB_WORKSPACE/vcpkg" >> "$GITHUB_ENV"
+          echo "LIGHTHOUSE_INCLUDE_DIR=$RUNNER_TEMP/lighthouse-abi" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: YusufOzmen01/openhouse
+          ref: ${{ env.COMMIT }}
+          submodules: true
+          path: openhouse
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libudev-dev libglfw3-dev libgl-dev libfreetype-dev patchelf libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev wayland-protocols libopenxr-dev
+          mkdir -p "$LIGHTHOUSE_INCLUDE_DIR"
+          curl --fail --location --retry 3 -o "$LIGHTHOUSE_INCLUDE_DIR/lighthouse.h" https://github.com/ShayBox/Lighthouse/releases/download/2.2.0/lighthouse.h
+          echo "$LIGHTHOUSE_HEADER_SHA256  $LIGHTHOUSE_INCLUDE_DIR/lighthouse.h" | sha256sum -c -
+          baseline=$(python3 -c "import json; print(json.load(open('openhouse/vcpkg.json'))['builtin-baseline'])")
+          git clone -q https://github.com/microsoft/vcpkg.git "$LH_VCPKG_ROOT"
+          git -C "$LH_VCPKG_ROOT" checkout -q "$baseline"
+      - name: Turn AVX2 and FMA off
+        working-directory: openhouse
+        run: |
+          sed -i 's/-mavx2/-mno-avx2/; s/-mfma/-mno-fma/' CMakeLists.txt cmake/triplets/x64-linux-static-release.cmake
+          git diff
+          test "$(git diff --numstat | wc -l)" = 2
+      - name: Build and package
+        run: openhouse/scripts/build-linux.sh
+      - name: Tests
+        run: ctest --test-dir openhouse/build-release --output-on-failure -j4
+      - name: Check that no AVX2 is left
+        run: |
+          cd openhouse/dist
+          cat openhouse-linux-x64/VERSION.txt
+          ! objdump -d openhouse-linux-x64/driver_lighthouse.so | grep -qE '\b(vpbroadcast|vperm2i128|vfmadd|vinserti128|vpermq)'
+          sha256sum openhouse-linux-x64.tar.gz | tee openhouse-linux-x64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openhouse-linux-x64
+          path: openhouse/dist/openhouse-linux-x64.tar.gz
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          [OpenHouse](https://github.com/YusufOzmen01/openhouse) at commit [${COMMIT::7}](https://github.com/YusufOzmen01/openhouse/commit/$COMMIT), by YusufOzmen01 and others, MIT.
+
+          An unofficial build that psvr2-ohls downloads by itself. **You don't need to download anything here.** AVX2 is off, so that it runs on older processors, and it has no firmware in it. [How it is built](https://github.com/$GITHUB_REPOSITORY/tree/openhouse-build).
+          EOF
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "OpenHouse ${COMMIT::7} for psvr2-ohls" --notes-file notes.md \
+            openhouse/dist/openhouse-linux-x64.tar.gz openhouse/dist/openhouse-linux-x64.tar.gz.sha256
