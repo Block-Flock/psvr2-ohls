@@ -269,7 +269,8 @@ public:
 	 */
 	double first_leads = 0;
 
-	//! The letters 1.0 stations show, which say who flashes first: A, then b, then c. Empty if not known.
+	//! The letters 1.0 stations show, in lower case. Of a pair b flashes first, the other one is A or c. Empty if
+	//! not known.
 	std::map<std::string, char> letters;
 
 	void
@@ -826,7 +827,7 @@ private:
 		}
 		double cost = std::max(0.0, (first < second ? -first_leads : first_leads) - body);
 		const auto a = letters.find(first), b = letters.find(second);
-		if (a != letters.end() && b != letters.end() && a->second > b->second) {
+		if (a != letters.end() && b != letters.end() && a->second != 'b' && b->second == 'b') {
 			cost += 100;
 		}
 		return cost;
@@ -1256,6 +1257,11 @@ private:
 			return;
 		}
 		const Answer &best = all[0];
+		// Seen from one spot, two stations always fit both ways round. As when the headset was put down.
+		if (stations.size() == 2 && seen_from(best) < 0.25) {
+			against = 0;
+			return;
+		}
 		double from = 0, to = 0;
 		for (const auto &o : offset) {
 			from = std::min(from, o.second);
@@ -1286,6 +1292,22 @@ private:
 			stats.locks = locks;
 			stats.searching_s = took;
 		}
+	}
+
+	//! How far apart the places are from where an answer's flashes were seen, in metres.
+	double
+	seen_from(const Answer &a) const
+	{
+		if (a.members.empty()) {
+			return 0;
+		}
+		V3 low = history[a.members[0]].o, high = low;
+		for (int m : a.members) {
+			const V3 &o = history[m].o;
+			low = {std::min(low.x, o.x), std::min(low.y, o.y), std::min(low.z, o.z)};
+			high = {std::max(high.x, o.x), std::max(high.y, o.y), std::max(high.z, o.z)};
+		}
+		return norm(high - low);
 	}
 
 	bool

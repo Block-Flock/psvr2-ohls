@@ -45,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1148,6 +1149,30 @@ struct psvr2_lighthouse_sync
 	std::vector<uint8_t> in_block;
 	std::deque<Frame4> timing_frames;
 	double timing_stations_s = -1e18;
+	double channels_since_s = -1; //!< Since when the stations seem to be 2.0 ones, by the headset's clock.
+
+	/*!
+	 * Openhouse can take 1.0 stations for 2.0 ones, all on channel 1, until it has heard them for a while. Real ones
+	 * have a channel each, and keep it.
+	 */
+	bool
+	second_kind()
+	{
+		std::set<int> used;
+		int count = 0;
+		for (const auto &c : in_channels) {
+			count += c.second > 0;
+			used.insert(c.second);
+		}
+		if (count == 0 || (count > 1 && used.size() == 1)) {
+			channels_since_s = -1;
+			return false;
+		}
+		if (channels_since_s < 0 || now_s < channels_since_s) {
+			channels_since_s = now_s;
+		}
+		return now_s - channels_since_s > 20;
+	}
 
 	//! False if this is for the old method to do.
 	bool
@@ -1163,12 +1188,10 @@ struct psvr2_lighthouse_sync
 		Stations reported;
 		{
 			std::lock_guard<std::mutex> lock(in_mutex);
-			for (const auto &c : in_channels) {
-				if (c.second > 0) {
-					LS_INFO(this, "lighthouse: 2.0 base stations, using the old method for them");
-					aligner.reset();
-					return false;
-				}
+			if (second_kind()) {
+				LS_INFO(this, "lighthouse: 2.0 base stations, using the old method for them");
+				aligner.reset();
+				return false;
 			}
 			new_poses.swap(in_poses);
 			new_frames.swap(in_frames);
@@ -2682,7 +2705,6 @@ psvr2_lighthouse_sync_set_station(struct psvr2_lighthouse_sync *ls,
 extern "C" void
 psvr2_lighthouse_sync_set_station_letter(struct psvr2_lighthouse_sync *ls, const char *serial, char letter)
 {
-	// They sort in the order of the flashes.
 	const char order = letter == 'A' || letter == 'a' ? 'a' : letter == 'b' || letter == 'B' ? 'b'
 	                                                      : letter == 'c' || letter == 'C'   ? 'c'
 	                                                                                         : 0;

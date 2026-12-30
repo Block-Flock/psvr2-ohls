@@ -280,6 +280,10 @@ struct Sim
 
 	std::string letters; //!< What the stations show, if the lighthouse driver says.
 	bool record = false;
+	double mislabelled_s = 0; //!< How long the stations are said to be 2.0 ones, all on channel 1.
+	bool parked = false;      //!< The headset was put down.
+	double parked_at = 0;
+	V3 misplaced;             //!< How far off the lighthouse driver has the second station.
 	bool still = false;  //!< Nothing is held or worn, all lies about.
 	bool mirror = false; //!< A wall at x = 2.8 m that shows every station again, dimmer.
 	Pose recentre;       //!< From where the stations are to what openhouse says.
@@ -340,6 +344,7 @@ struct Sim
 	Pose
 	head(double at) const
 	{
+		at = parked ? parked_at : at;
 		const double yaw = 70 * std::sin(at * .37) + 30 * std::sin(at * .23 + 1);
 		const double pitch = 18 * std::sin(at * .29 + .5) + 3;
 		return {Rydeg(yaw) * Rx(pitch),
@@ -420,9 +425,12 @@ struct Sim
 
 			if (frame % 60 == 0) {
 				for (size_t i = 0; i < stations.size(); i++) {
-					const xrt_pose pose = (recentre * stations[i].pose).xrt();
+					Pose placed = stations[i].pose;
+					placed.p += i == 1 ? misplaced : V3{};
+					const xrt_pose pose = (recentre * placed).xrt();
 					psvr2_lighthouse_sync_set_station(ls, stations[i].serial, &pose,
 					                                  light == Light::GEN_2_0 ? (uint32_t)i + 1
+					                                  : t < 1000 + mislabelled_s ? 1
 					                                                          : 0);
 					if (i < letters.size()) {
 						psvr2_lighthouse_sync_set_station_letter(ls, stations[i].serial, letters[i]);
@@ -621,6 +629,46 @@ TEST_CASE("PSVR2 lighthouse sync aligns within a minute")
 	CHECK(sim.error() < 0.04);
 }
 
+TEST_CASE("PSVR2 lighthouse sync isn't put off by 1.0 stations that pass for 2.0 ones at first")
+{
+	Sim sim;
+	sim.mislabelled_s = GENERATE(3, 40);
+	sim.light = Light::STOCK_1_0;
+	sim.exposure_s = 480e-6;
+	sim.stations = {Sim::station("LHB-0000000A", {-1.9, 2.1, -1.0}), Sim::station("LHB-0000000B", {1.9, 2.1, -0.9})};
+	sim.run(240);
+	CAPTURE(sim.error());
+	CHECK(sim.error() < 0.05);
+}
+
+TEST_CASE("PSVR2 lighthouse sync doesn't swap two stations while the headset lies still")
+{
+	Sim sim;
+	sim.rng.seed(GENERATE(1, 2, 3));
+	sim.light = Light::STOCK_1_0;
+	sim.exposure_s = 480e-6;
+	sim.stations = {Sim::station("LHB-0000000A", {-1.9, 2.1, -1.0}), Sim::station("LHB-0000000B", {1.9, 2.1, -0.9})};
+	sim.run(240);
+	REQUIRE(sim.error() < 0.3);
+	// Where it sees both.
+	sim.parked_at = sim.t;
+	while (std::fabs(70 * std::sin(sim.parked_at * .37) + 30 * std::sin(sim.parked_at * .23 + 1)) > 5) {
+		sim.parked_at += 0.05;
+	}
+	sim.run(sim.parked_at - sim.t);
+	sim.parked = sim.still = true;
+	sim.misplaced = {0.03, 0.12, 0.03}; // Never perfect, so the right way round doesn't fit perfectly either.
+	for (int i = 0; i < 15; i++) {
+		// It jumps as it's put down, and what was seen before is gone.
+		if (i == 0) {
+			sim.truth = Pose{Rydeg(2), {0.3, 0, 0.3}} * sim.truth;
+		}
+		sim.run(10);
+		CAPTURE(i, sim.error());
+		CHECK(sim.error() < 0.3);
+	}
+}
+
 // As a tester had it: two stations across from each other, which look alike when swapped.
 TEST_CASE("PSVR2 lighthouse sync tells two stations across the room apart")
 {
@@ -639,7 +687,7 @@ TEST_CASE("PSVR2 lighthouse sync tells two stations across the room apart")
 	{
 		sim.still = true;
 		std::swap(sim.stations[0], sim.stations[1]);
-		sim.letters = "Ab";
+		sim.letters = "bA";
 	}
 	const double from = sim.t;
 	while (!sim.aligned() && sim.t < from + 240) {

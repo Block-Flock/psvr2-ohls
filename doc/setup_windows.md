@@ -6,8 +6,8 @@ SPDX-License-Identifier: BSL-1.0
 -->
 
 **There is a test build of the camera based sync for SteamVR on Windows.** It is a small add-on next to Sony's driver,
-not the driver from this repo. A tester's PS VR2 gave it all it needs, but the first build didn't align. The cause is fixed, and
-their recordings align now. **Nobody has seen it align in a real headset on Windows yet.**
+not the driver from this repo. A tester's PS VR2 gave it all it needs, but the first two builds didn't align. The causes are fixed,
+and their recordings align now. **Nobody has seen it align in a real headset on Windows yet.**
 
 - **Want to test it?** The [guide for testers](https://github.com/Block-Flock/psvr2-lhsync/blob/main/doc/windows.md) has the
   download, what to try, and how to send us the logs.
