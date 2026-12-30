@@ -278,7 +278,9 @@ struct Sim
 	std::vector<Station> stations;
 	std::vector<Lamp> lamps;
 
+	std::string letters; //!< What the stations show, if the lighthouse driver says.
 	bool record = false;
+	bool still = false;  //!< Nothing is held or worn, all lies about.
 	bool mirror = false; //!< A wall at x = 2.8 m that shows every station again, dimmer.
 	Pose recentre;       //!< From where the stations are to what openhouse says.
 	double t = 1000;
@@ -410,7 +412,7 @@ struct Sim
 			}
 
 			// A tracker on the hip and one left on a table.
-			const V3 hip = recentre * (head(t).p + V3{0.05, -0.7, 0.1});
+			const V3 hip = recentre * (still ? V3{0.3, 0.8, -0.4} : head(t).p + V3{0.05, -0.7, 0.1});
 			const xrt_vec3 devices[2] = {{(float)hip.x, (float)hip.y, (float)hip.z}, {1.5f, 0.7f, 1.0f}};
 			for (uint32_t i = 0; i < 2; i++) {
 				psvr2_lighthouse_sync_push_device(ls, i, &devices[i], (int64_t)(t * 1e9) + 5000000000);
@@ -422,6 +424,9 @@ struct Sim
 					psvr2_lighthouse_sync_set_station(ls, stations[i].serial, &pose,
 					                                  light == Light::GEN_2_0 ? (uint32_t)i + 1
 					                                                          : 0);
+					if (i < letters.size()) {
+						psvr2_lighthouse_sync_set_station_letter(ls, stations[i].serial, letters[i]);
+					}
 				}
 			}
 
@@ -570,6 +575,16 @@ TEST_CASE("PSVR2 lighthouse sync aligns 1.0 base stations")
 		sim.light = Light::STOCK_1_0;
 		sim.stations.pop_back();
 	}
+	SECTION("two with the stock firmware and Sony's exposure")
+	{
+		sim.light = Light::STOCK_1_0;
+		sim.stations.pop_back();
+		sim.exposure_s = 500e-6;
+	}
+	SECTION("exposures nobody told about")
+	{
+		sim.exposure_s = GENERATE(400e-6, 450e-6, 550e-6, 600e-6);
+	}
 
 	// Two take longer to tell from their mirror image.
 	sim.run(sim.stations.size() == 2 ? 240 : 150);
@@ -604,6 +619,41 @@ TEST_CASE("PSVR2 lighthouse sync aligns within a minute")
 	sim.run(120);
 	CAPTURE(sim.error());
 	CHECK(sim.error() < 0.04);
+}
+
+// As a tester had it: two stations across from each other, which look alike when swapped.
+TEST_CASE("PSVR2 lighthouse sync tells two stations across the room apart")
+{
+	Sim sim;
+	sim.rng.seed(GENERATE(1, 2, 3, 4));
+	sim.light = Light::STOCK_1_0;
+	sim.exposure_s = 480e-6;
+	sim.stations = {Sim::station("LHB-0000000A", {-1.9, 2.1, -1.0}), Sim::station("LHB-0000000B", {1.9, 2.1, -0.9})};
+	SECTION("by the hands") {}
+	SECTION("by their letters")
+	{
+		sim.still = true;
+		sim.letters = "bc";
+	}
+	SECTION("in the other order")
+	{
+		sim.still = true;
+		std::swap(sim.stations[0], sim.stations[1]);
+		sim.letters = "Ab";
+	}
+	const double from = sim.t;
+	while (!sim.aligned() && sim.t < from + 240) {
+		sim.run(1);
+	}
+	CAPTURE(sim.t - from, sim.error());
+	REQUIRE(sim.aligned());
+	CHECK(sim.error() < 0.3);
+	sim.still = true; // The hands rest now, and nothing may swap.
+	for (int i = 0; i < 12; i++) {
+		sim.run(10);
+		CAPTURE(i, sim.error());
+		CHECK(sim.error() < 0.3);
+	}
 }
 
 TEST_CASE("PSVR2 lighthouse sync measures a headset it doesn't know")
@@ -811,6 +861,11 @@ replay(const std::string &file, psvr2_lighthouse_sync *ls, const std::string &ro
 			s >> p.orientation.w >> p.orientation.x >> p.orientation.y >> p.orientation.z;
 			s >> p.position.x >> p.position.y >> p.position.z;
 			psvr2_lighthouse_sync_set_station(ls, serial.c_str(), &p, channel);
+		} else if (kind == "M") {
+			std::string serial;
+			char letter = 0;
+			s >> serial >> letter;
+			psvr2_lighthouse_sync_set_station_letter(ls, serial.c_str(), letter);
 		} else if (kind == "D") {
 			uint32_t device = 0;
 			int64_t at = 0;

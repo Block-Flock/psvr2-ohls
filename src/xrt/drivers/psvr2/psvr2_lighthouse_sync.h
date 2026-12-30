@@ -125,6 +125,13 @@ psvr2_lighthouse_sync_set_station(struct psvr2_lighthouse_sync *ls,
                                   uint32_t channel);
 
 /*!
+ * Sets the letter that a 1.0 base station shows, 'A', 'b' or 'c'. It says which one flashes first. Not needed, but two
+ * stations can otherwise only be told apart by where the controllers are.
+ */
+void
+psvr2_lighthouse_sync_set_station_letter(struct psvr2_lighthouse_sync *ls, const char *serial, char letter);
+
+/*!
  * Adds the position of a controller or tracker in the raw lighthouse space, at a host time. Ones that are worn or held
  * tell the solver which of two mirrored alignments is right.
  */

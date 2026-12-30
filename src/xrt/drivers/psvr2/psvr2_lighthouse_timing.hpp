@@ -262,6 +262,16 @@ public:
 	//! The order the stations flashed in last time. Only breaks ties, as stations can be set up anew.
 	std::map<std::string, double> usual;
 
+	/*!
+	 * What speaks for the first of two stations, by name, flashing first, or against it if negative. Two stations
+	 * across a room look nearly the same when swapped. Where the hands are tells, but only while they move, and
+	 * stations don't change their order. So it's added up and kept.
+	 */
+	double first_leads = 0;
+
+	//! The letters 1.0 stations show, which say who flashes first: A, then b, then c. Empty if not known.
+	std::map<std::string, char> letters;
+
 	void
 	push_head(double t, V3 p)
 	{
@@ -380,6 +390,7 @@ public:
 private:
 	std::deque<Burst> any_length;
 	std::map<int, int> lengths, off_beat;
+	std::map<int, double> length_sum; //!< Of those in lengths, s.
 
 	void
 	learn_length(const Burst &b, double beat)
@@ -399,7 +410,10 @@ private:
 			}
 			const int k = (int)std::round((lx + lb) / 2 * HALF_REV_US / beat / 100);
 			const double beats = (b.mid() - x.mid()) / beat;
-			count[k] += std::fabs(beats - 1) < 0.06;
+			if (std::fabs(beats - 1) < 0.06) {
+				count[k]++;
+				length_sum[k] += (lx + lb) / 2;
+			}
 			// Lights that blink on their own come back at any other time just as well.
 			off_beat[k] += (beats > 0.3 && beats < 0.9) || (beats > 1.1 && beats < 1.7);
 		}
@@ -421,10 +435,17 @@ private:
 		}
 		const int mine = near(count, (int)std::round((exposure_us + FLASH_US) / 100));
 		if (most >= 12 && most > 4 * std::max(mine, 1) && most > 2 * near(off_beat, best)) {
-			exposure_us = best * 100 - FLASH_US;
+			// The bins are as wide as what's allowed around it, so it has to be the mean.
+			double sum = 0;
+			for (int i = best - 1; i <= best + 1; i++) {
+				const auto it = length_sum.find(i);
+				sum += it != length_sum.end() ? it->second : 0;
+			}
+			exposure_us = std::max(sum / most * HALF_REV_US / beat - FLASH_US, 50.0);
 			const std::deque<Burst> again = any_length;
 			any_length.clear();
 			lengths.clear();
+			length_sum.clear();
 			off_beat.clear();
 			history.clear();
 			const double want = (exposure_us + FLASH_US) / HALF_REV_US * beat;
@@ -487,6 +508,7 @@ private:
 	double verified = 0, searched = -1e18;
 	int against = 0;
 	Answer rival;
+	double learned = -1e18;
 
 	V3
 	seen(const Burst &b, V3 m) const
@@ -505,6 +527,7 @@ private:
 		names_agree.clear();
 		if (names) {
 			offset.clear();
+			first_leads = 0;
 		}
 		since = clock;
 		state = names || offset.size() < 2 ? State::SEARCHING : State::RECOVERING;
@@ -609,7 +632,7 @@ private:
 
 	//! Best yaw and offset with no idea of where to start.
 	static bool
-	coarse(const std::vector<Ray> &rays, Solution &out)
+	coarse(const std::vector<Ray> &rays, bool two, std::vector<Solution> &out)
 	{
 		Mat<3> n{}, inv;
 		std::vector<M3> W(rays.size());
@@ -627,8 +650,10 @@ private:
 		}
 		// Enough to tell where it is, however many there are.
 		const size_t skip = 1 + rays.size() / 40;
-		double best = 1e18;
-		for (int k = 0; k < 120; k++) {
+		constexpr int STEPS = 120;
+		std::array<double, STEPS> costs;
+		std::array<Solution, STEPS> all;
+		for (int k = 0; k < STEPS; k++) {
 			Solution s;
 			s.yaw = k * 3 / kDeg;
 			const M3 R = Ry(s.yaw);
@@ -645,10 +670,22 @@ private:
 				const V3 v = RyMul(R.m[0][0], R.m[0][2], r.s) + s.t - r.o;
 				cost += r.w * std::min(norm(v * (1 / norm(v)) - r.d), 0.15);
 			}
-			if (cost < best) {
-				best = cost;
-				out = s;
+			costs[k] = cost;
+			all[k] = s;
+		}
+		const int best = (int)(std::min_element(costs.begin(), costs.end()) - costs.begin());
+		out.assign(1, all[best]);
+		// With two stations the right one isn't always the best at first, so the next dip gets a chance too.
+		int next = -1;
+		for (int k = 0; two && k < STEPS; k++) {
+			const int apart = std::abs((k - best + STEPS + STEPS / 2) % STEPS - STEPS / 2);
+			if (apart >= 10 && costs[k] <= costs[(k + 1) % STEPS] && costs[k] <= costs[(k + STEPS - 1) % STEPS] &&
+			    (next < 0 || costs[k] < costs[next])) {
+				next = k;
 			}
+		}
+		if (next >= 0) {
+			out.push_back(all[next]);
 		}
 		return true;
 	}
@@ -741,6 +778,58 @@ private:
 		std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
 		const double m = v[v.size() / 2];
 		return m < 0.85 ? 0 : m > 2.0 ? 1e6 : 100 * (m - 0.85);
+	}
+
+	//! The one of two stations that flashes first, and the other.
+	bool
+	order(const std::map<std::string, double> &at, double period, std::string &first, std::string &second) const
+	{
+		if (stations.size() != 2 || at.size() != 2) {
+			return false;
+		}
+		const auto a = at.begin(), b = std::next(a);
+		const bool ahead = wrap(b->second - a->second, period) > 0;
+		first = ahead ? a->first : b->first;
+		second = ahead ? b->first : a->first;
+		return true;
+	}
+
+	void
+	learn_order(const std::vector<Answer> &found, double period)
+	{
+		std::map<std::string, double> now_at;
+		for (const Answer &a : found) {
+			std::string first, second;
+			if (a.inliers < 6 || a.inliers < 0.7 * a.used || a.fewest_beats < 2 ||
+			    a.median > 0.35 + 0.5 * mount_sd * kDeg || !order(a.offset, period, first, second)) {
+				continue;
+			}
+			const double far = std::min(body_penalty(a.s), 100.0);
+			const auto [it, fresh] = now_at.emplace(first, far);
+			it->second = std::min(it->second, far);
+		}
+		// Only side by side: how far hands seem to be also depends on how good the answers are.
+		if (now_at.size() == 2 && std::fabs(clock - learned) > 2) {
+			learned = clock;
+			const double gap = now_at.rbegin()->second - now_at.begin()->second;
+			first_leads = std::clamp(first_leads + std::clamp(gap, -40.0, 40.0), -200.0, 200.0);
+		}
+	}
+
+	//! What speaks against stations flashing in this order. @p body is what the hands say right now.
+	double
+	order_cost(const std::map<std::string, double> &at, double period, double body) const
+	{
+		std::string first, second;
+		if (!order(at, period, first, second)) {
+			return 0;
+		}
+		double cost = std::max(0.0, (first < second ? -first_leads : first_leads) - body);
+		const auto a = letters.find(first), b = letters.find(second);
+		if (a != letters.end() && b != letters.end() && a->second > b->second) {
+			cost += 100;
+		}
+		return cost;
 	}
 
 	double
@@ -883,77 +972,91 @@ private:
 						beats++;
 					}
 				}
-				if (!usable || rays.size() < 2 || !coarse(rays, a.s)) {
+				std::vector<Solution> starts;
+				if (!usable || rays.size() < 2 || !coarse(rays, groups.size() == 2, starts)) {
 					continue;
 				}
-				Mat<4> C;
-				if (!refine(rays, soft, a.s, C)) {
-					continue;
-				}
-				std::vector<double> es;
-				std::set<std::string> which;
-				a.cost = 0;
-				g = 0;
-				size_t k = 0;
-				known = offset.begin();
-				bool behind = false;
-				int strangers = 0;
-				std::vector<int> good;
-				for (; g < groups.size(); g++) {
-					const std::string id = named ? (known++)->first : ids[head[g]];
-					if (id.empty()) {
-						a.cost += 4.0 * (double)groups[g].members.size();
-						beats += (int)groups[g].members.size();
-						strangers += (int)groups[g].members.size();
+				const Answer shell = a;
+				const int all_beats = beats;
+				for (const Solution &start_at : starts) {
+					Answer a = shell;
+					a.s = start_at;
+					beats = all_beats;
+					Mat<4> C;
+					if (!refine(rays, soft, a.s, C)) {
 						continue;
 					}
-					const Station &st = stations.at(id);
-					for (int m : groups[g].members) {
-						const double e = norm(residual(a.s, rays[k]));
-						a.cost += loss(e * SIGMA / (SIGMA + 0.3 * mount_sd));
-						if (e < gate) {
-							es.push_back(e);
-							which.insert(id);
-							good.push_back(m);
-							const V3 l = T(st.R) * (a.s.inv(rays[k].o) - st.p);
-							// Their sync flash covers more than their sweeps, but not what's behind.
-							behind |= -l.z < 0.17 * norm(l);
+					std::vector<double> es;
+					std::set<std::string> which;
+					a.cost = 0;
+					g = 0;
+					size_t k = 0;
+					known = offset.begin();
+					bool behind = false;
+					int strangers = 0;
+					std::vector<int> good;
+					for (; g < groups.size(); g++) {
+						const std::string id = named ? (known++)->first : ids[head[g]];
+						if (id.empty()) {
+							a.cost += 4.0 * (double)groups[g].members.size();
+							beats += (int)groups[g].members.size();
+							strangers += (int)groups[g].members.size();
+							continue;
 						}
-						k++;
+						const Station &st = stations.at(id);
+						for (int m : groups[g].members) {
+							const double e = norm(residual(a.s, rays[k]));
+							a.cost += loss(e * SIGMA / (SIGMA + 0.3 * mount_sd));
+							if (e < gate) {
+								es.push_back(e);
+								which.insert(id);
+								good.push_back(m);
+								const V3 l = T(st.R) * (a.s.inv(rays[k].o) - st.p);
+								// Their sync flash covers more than their sweeps, but not what's behind.
+								behind |= -l.z < 0.17 * norm(l);
+							}
+							k++;
+						}
 					}
-				}
-				a.used = beats - strangers;
-				a.inliers = (int)es.size();
-				a.seen_stations = (int)which.size();
-				if (es.empty() || behind) {
-					continue;
-				}
-				// Flashes left out of a layout cost the same as ones that don't fit.
-				a.cost += 9.0 * std::max(0, best_members(layouts) - beats);
-				a.beside = strangers;
-				std::nth_element(es.begin(), es.begin() + es.size() / 2, es.end());
-				a.median = es[es.size() / 2] * kDeg;
-				a.cost += body_penalty(a.s) + unusual(a, period);
-				a.period = period;
-				a.phase = named ? phase : history[groups[0].members[0]].mid() ;
-				if (!named) {
-					// The first group's middle is the start of the beat.
-					double sum = 0;
-					for (int m : groups[0].members) {
-						sum += wrap(history[m].mid() - a.phase, period);
+					a.used = beats - strangers;
+					a.inliers = (int)es.size();
+					a.seen_stations = (int)which.size();
+					if (es.empty() || behind) {
+						continue;
 					}
-					const double shift = groups[0].at;
-					a.phase += sum / groups[0].members.size();
-					for (auto &o : a.offset) {
-						o.second -= shift;
+					// Flashes left out of a layout cost the same as ones that don't fit.
+					a.cost += 9.0 * std::max(0, best_members(layouts) - beats);
+					a.beside = strangers;
+					std::nth_element(es.begin(), es.begin() + es.size() / 2, es.end());
+					a.median = es[es.size() / 2] * kDeg;
+					a.cost += body_penalty(a.s) + unusual(a, period);
+					a.period = period;
+					a.phase = named ? phase : history[groups[0].members[0]].mid() ;
+					if (!named) {
+						// The first group's middle is the start of the beat.
+						double sum = 0;
+						for (int m : groups[0].members) {
+							sum += wrap(history[m].mid() - a.phase, period);
+						}
+						const double shift = groups[0].at;
+						a.phase += sum / groups[0].members.size();
+						for (auto &o : a.offset) {
+							o.second -= shift;
+						}
 					}
+					a.members = good;
+					if (!on_beat(a, groups, rays, named) || !doubt(a)) {
+						continue;
+					}
+					found.push_back(a);
 				}
-				a.members = good;
-				if (!on_beat(a, groups, rays, named) || !doubt(a)) {
-					continue;
-				}
-				found.push_back(a);
 			} while (!named && std::next_permutation(pick.begin(), pick.end()));
+		}
+		if (!named) {
+			learn_order(found, period);
+			for (Answer &a : found) {
+				a.cost += order_cost(a.offset, period, body_penalty(a.s));
+			}
 		}
 		(void)t;
 		return found;
@@ -1165,8 +1268,9 @@ private:
 		}
 		from -= PHASE_TOL_S;
 		to += PHASE_TOL_S;
-		const double mine = score(now, offset, phase, from, to);
-		const double theirs = score(best.s, best.offset, best.phase, from, to);
+		const double mine = score(now, offset, phase, from, to) + order_cost(offset, period, body_penalty(now));
+		const double theirs = score(best.s, best.offset, best.phase, from, to) +
+		                      order_cost(best.offset, period, body_penalty(best.s));
 		if (theirs + 25 > mine) {
 			against = 0;
 			return;

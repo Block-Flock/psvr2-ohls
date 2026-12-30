@@ -5,8 +5,9 @@ Copyright 2026, Block-Flock and contributors
 SPDX-License-Identifier: BSL-1.0
 -->
 
-**There is a first test build of the camera based sync for SteamVR on Windows.** It is a small add-on next to Sony's driver,
-not the driver from this repo. It has passed tests with a simulated headset, but **has never run with a real PS VR2 on Windows**.
+**There is a test build of the camera based sync for SteamVR on Windows.** It is a small add-on next to Sony's driver,
+not the driver from this repo. A tester's PS VR2 gave it all it needs, but the first build didn't align. The cause is fixed, and
+their recordings align now. **Nobody has seen it align in a real headset on Windows yet.**
 
 - **Want to test it?** The [guide for testers](https://github.com/Block-Flock/psvr2-lhsync/blob/main/doc/windows.md) has the
   download, what to try, and how to send us the logs.
@@ -38,8 +39,8 @@ steps come from these projects' own instructions. We only have Linux, so we have
 |---|---|
 | OpenHouse on Windows | Exists, and shares where the base stations are |
 | Finding the alignment | The same code as on Linux, builds and passes its tests on Windows |
-| Reading what the headset's cameras see | Written, tested with a stand-in for Sony's driver only |
+| Reading what the headset's cameras see | Worked for one tester, with PSVR2 Toolkit and the Sense controllers on |
 | Moving lighthouse devices in SteamVR | Written, tested with a stand-in for SteamVR only |
-| With a real headset | **Not tested. This is where you can help** |
+| Aligning with a real headset | Works with a tester's recordings, **not seen live yet. This is where you can help** |
 
-The open question is whether the headset reports lights while no Sense controllers are on. Logs from testers will tell.
+The open question is whether the headset also reports lights while no Sense controllers are on. Logs from testers will tell.

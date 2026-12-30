@@ -799,6 +799,7 @@ struct psvr2_lighthouse_sync
 	std::vector<DevicePosition> in_devices;
 	std::map<uint32_t, double> device_last_s;
 	Stations in_stations;
+	std::map<std::string, char> in_letters;
 	std::map<std::string, int> in_channels;
 	std::map<std::string, bool> invalid_channel;
 	std::map<std::string, xrt_pose> recorded_stations;
@@ -1173,6 +1174,7 @@ struct psvr2_lighthouse_sync
 			new_frames.swap(in_frames);
 			new_devices.swap(in_devices);
 			reported = in_stations;
+			aligner->engine.letters = in_letters;
 			if (new_cameras) {
 				new_cameras = false;
 				std::copy(std::begin(in_cameras), std::end(in_cameras), std::begin(cameras));
@@ -2675,6 +2677,24 @@ psvr2_lighthouse_sync_set_station(struct psvr2_lighthouse_sync *ls,
 	ls->in_stations[serial] = {V3{p.x, p.y, p.z}, ToM3(Quat{q.w, q.x, q.y, q.z})};
 	ls->in_channels[serial] = normalized;
 	ls->invalid_channel[serial]=channel>16;
+}
+
+extern "C" void
+psvr2_lighthouse_sync_set_station_letter(struct psvr2_lighthouse_sync *ls, const char *serial, char letter)
+{
+	// They sort in the order of the flashes.
+	const char order = letter == 'A' || letter == 'a' ? 'a' : letter == 'b' || letter == 'B' ? 'b'
+	                                                      : letter == 'c' || letter == 'C'   ? 'c'
+	                                                                                         : 0;
+	if (order == 0) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(ls->in_mutex);
+	char &known = ls->in_letters[serial];
+	if (known != order) {
+		known = order;
+		ls->record("M %s %c\n", serial, order);
+	}
 }
 
 extern "C" void
