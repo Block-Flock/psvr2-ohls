@@ -26,10 +26,10 @@ Without Envision: [from a terminal](../doc/setup_linux.md).
 | | | |
 |---|---|---|
 | **PS VR2 headset** | Display, its own inside-out tracking, brightness, headset rumble (off unless you turn it on) | on |
-| **Lighthouse controllers and trackers** | Index, Vive and Tundra, through [OpenHouse](../doc/openhouse.md), which comes with it. It is the development version from 28 December 2026, much newer than release 1.0.5. SteamVR isn't needed for tracking | on |
+| **Lighthouse controllers and trackers** | Index, Vive and Tundra, through [OpenHouse](../doc/openhouse.md), which is built along with it for your processor (AVX2, AVX or SSE4). It is the development version from 28 December 2026, much newer than release 1.0.5. SteamVR isn't needed for tracking | on |
 | **Lighthouse sync** | The headset's cameras see your base stations flash, and line both tracking spaces up while you play. No tracker on your head, no manual calibration. [How it works](../doc/psvr2_lighthouse_sync.md) | on |
 | **SlimeVR body tracking, through SolarXR** | Your slimes show up as trackers in games, and SlimeVR gets your head position. No SteamVR driver needed. [How to connect it](../doc/slimevr.md) | on |
-| **PS VR2 Sense controllers** | Work over Bluetooth, with rumble. If they are connected, they are your hands instead of the lighthouse controllers | on |
+| **PS VR2 Sense controllers** | **Not ready for playing yet.** Buttons, rumble and turning work over Bluetooth, but they don't move through space. See [below](#only-have-the-sense-controllers) | on |
 | **Eye tracking** | Gaze for games that use it, and a [calibration](../doc/psvr2_eye_calibration.md) for your own eyes | on |
 | **Eye camera pictures** | For face tracking software such as Baballonia. The plugin for it is in [`tools/baballonia-monado`](../tools/baballonia-monado) | on |
 | **Headset camera view** | [See-through](../doc/psvr2_see_through.md) drawn by the headset itself | `PSVR2_SEE_THROUGH=1` |
@@ -60,6 +60,7 @@ Reports are very welcome.
 | 1.0 stations with stock firmware | simulation only |
 | 2.0 base stations | experimental, with an older and slower method, simulation only |
 | SlimeVR | yes, used with 21.1.0 in VRChat |
+| PS VR2 Sense controllers | they turn, but don't move through space. Not tried by us |
 | Windows | no. [What to use there](../doc/setup_windows.md) |
 
 Known limits:
@@ -71,6 +72,15 @@ Known limits:
 
 How well the sync does in numbers is in [psvr2-lhsync](https://github.com/Block-Flock/psvr2-lhsync), which has only that part,
 for use in other projects.
+
+### Only have the Sense controllers?
+
+You don't need lighthouse gear to start this. Without a dongle plugged in it skips that part, and you get the headset and SlimeVR.
+
+But the Sense controllers only turn here, they don't move through space, so it isn't fun to play with yet. For now use
+[PSVR2-DriverKit](https://github.com/mkooner/PSVR2-DriverKit), which has full tracking for them on Linux according to its page (we
+haven't tried it). It has the same licence as this, so its tracking could come here. If you have the controllers and want to test
+that, please [open an issue](https://github.com/Block-Flock/psvr2-ohls/issues).
 
 ## Where things are
 
@@ -96,8 +106,8 @@ the serial numbers of your devices, so look before you post them.
 
 - [Monado](https://gitlab.freedesktop.org/monado/monado) and its contributors, BSL-1.0, with the SolarXR driver.
 - The PS VR2 driver by Beyley Cardellio, Joel Valenciano and others.
-- [OpenHouse](https://github.com/YusufOzmen01/openhouse) by YusufOzmen01, MIT. What comes with this is an
-  [unofficial build](https://github.com/Block-Flock/psvr2-ohls/tree/openhouse-build) of it, with its licences.
+- [OpenHouse](https://github.com/YusufOzmen01/openhouse) by YusufOzmen01, MIT. It is downloaded and built
+  along with this, with its licences.
 - [QuestLHSync](https://github.com/CreoleVR/QuestLHSync) by CreoleVR and
   [YusufOzmen01's fork](https://github.com/YusufOzmen01/QuestLHSync), MIT: the idea, and the solver still used for 2.0 stations.
 - [PSVR2-DriverKit](https://github.com/mkooner/PSVR2-DriverKit) by Mehrab Kooner: the eye calibration.

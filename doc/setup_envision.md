@@ -17,9 +17,22 @@ headset yet, so please report what doesn't match.
    the headset in again afterwards.
 3. Your user needs access to the controllers' dongle too. For Valve's and HTC's dongles that is the `steam-devices` package, or
    Steam itself on Arch. For a Doorman dongle, see [OpenHouse](https://github.com/YusufOzmen01/openhouse).
-4. Close SteamVR.
+4. Install what OpenHouse needs. Envision doesn't know about these, so it won't ask for them. On Arch:
 
-You need an x86-64 PC and a distribution about as new as Ubuntu 24.04 or Debian 13. OpenHouse isn't released for others.
+   ```sh
+   sudo pacman -S --needed ceres-solver nlohmann-json zlib glfw freetype2
+   ```
+
+   On Debian and Ubuntu:
+
+   ```sh
+   sudo apt install libceres-dev nlohmann-json3-dev zlib1g-dev libudev-dev libglfw3-dev libfreetype-dev
+   ```
+
+   Without them you get a ready-made OpenHouse, which works but is slower on processors with AVX2.
+5. Close SteamVR.
+
+You need an x86-64 PC and a distribution about as new as Ubuntu 24.04 or Debian 13. OpenHouse isn't made for others.
 
 ## 2. Make the profile
 
@@ -38,7 +51,7 @@ You need an x86-64 PC and a distribution about as new as Ubuntu 24.04 or Debian 
 ## 3. Build it
 
 Press **Build profile**. If Envision says that something is missing, install what it lists and press it again. The first build
-takes a while, and downloads OpenHouse (26 MB).
+takes a while, because OpenHouse is built too. It is made for your processor: AVX2, AVX or SSE4.
 
 If it then says **Capabilities not set**, press **Set capabilities**. It avoids stutter.
 

@@ -12,7 +12,8 @@ without Valve's driver, and without SteamVR being installed.
 
 ## Use
 
-Nothing to do: the build downloads it, checks it, and installs it in `share/openhouse` below the install prefix. The driver looks there by itself. Its other programs, such as the viewer and the dongle manager,
+Nothing to do: its source is downloaded and built along with the driver, and installed in `share/openhouse` below the install
+prefix. The driver looks there by itself. Its other programs, such as the viewer and the dongle manager,
 are in `share/openhouse/apps`.
 
 - `OPENHOUSE_PATH` uses another one: the folder with `driver_lighthouse.so` in it, or that file. With a wrong path no
@@ -31,10 +32,13 @@ Lighthouse devices are in OpenHouse's room, the headset is in its own. See
 Commit [e349aa7](https://github.com/YusufOzmen01/openhouse/commit/e349aa7446c07c3538ee819d1a788c5980f0e9f8) of 28 December
 2026, 371 commits after release 1.0.5. It is the one this driver is used with.
 
-- It is an unofficial build. GitHub makes it with OpenHouse's own scripts, from
-  [this recipe](https://github.com/Block-Flock/psvr2-ohls/tree/openhouse-build).
-- AVX2 and FMA are off. OpenHouse turns them on since 3e3aa6c (2026-12-23), and then crashes on older processors.
-- It has no firmware in it. To flash base stations or a dongle, use an
+- It is built for the processor of your PC. OpenHouse asks for AVX2 since 3e3aa6c (2026-12-23), and then crashes on older ones,
+  so the build looks at `/proc/cpuinfo` and takes AVX2, AVX or SSE4. To build on one PC for another, set
+  `-DXRT_OPENHOUSE_CPU=` to `avx2`, `avx` or `sse4`.
+- It needs a few packages, which are in the [Linux guide](setup_linux.md). If one is missing, the build says so and uses a
+  [ready-made, unofficial build](https://github.com/Block-Flock/psvr2-ohls/tree/openhouse-build) of the same commit. That one
+  runs on every processor, but doesn't use AVX.
+- There is no firmware with it. To flash base stations or a dongle, use an
   [official release](https://github.com/YusufOzmen01/openhouse/releases).
 
 Release 1.0.5 works too, with `OPENHOUSE_PATH`. To build another version for an older processor:

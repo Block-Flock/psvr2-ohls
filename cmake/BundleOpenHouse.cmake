@@ -1,11 +1,10 @@
 # Copyright 2026, Block-Flock and contributors
 # SPDX-License-Identifier: BSL-1.0
 
-# Gets OpenHouse (https://github.com/YusufOzmen01/openhouse, MIT), checks it, and installs it next to Monado, so that
-# lighthouse devices work without setting OPENHOUSE_PATH.
+# Gets a ready-made OpenHouse (https://github.com/YusufOzmen01/openhouse, MIT), checks it, and installs it next to Monado.
+# Only used if BuildOpenHouse.cmake can't build it on this PC. It runs on every x86-64 processor.
 #
-# It is the commit that psvr2-ohls is used with, which is newer than OpenHouse's last release. GitHub builds it from the
-# recipe in the openhouse-build branch. To use another one, change the version and the hash.
+# It is the same commit as there. GitHub builds it from the recipe in the openhouse-build branch. To use another one, change the version and the hash.
 
 set(XRT_OPENHOUSE_VERSION "e349aa7")
 set(XRT_OPENHOUSE_SHA256 "917a96fbb2d5f376d95c5390b2ec6bbbdaf753b32a84cf47cefd2f4193334476")

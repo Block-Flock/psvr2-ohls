@@ -22,7 +22,8 @@ Ubuntu 24.04 or newer, Debian 13 or newer:
 sudo apt install build-essential cmake ninja-build git pkg-config python3 \
 	libeigen3-dev glslang-tools libvulkan-dev libusb-1.0-0-dev libhidapi-dev libudev-dev \
 	libdrm-dev libgl1-mesa-dev libwayland-dev wayland-protocols libx11-xcb-dev \
-	libxcb-randr0-dev libxrandr-dev libxxf86vm-dev libbsd-dev libsdl2-dev xr-hardware
+	libxcb-randr0-dev libxrandr-dev libxxf86vm-dev libbsd-dev libsdl2-dev xr-hardware \
+	libceres-dev nlohmann-json3-dev zlib1g-dev libglfw3-dev libfreetype-dev
 ```
 
 Arch and its relatives. `xr-hardware` comes from the AUR:
@@ -30,7 +31,7 @@ Arch and its relatives. `xr-hardware` comes from the AUR:
 ```sh
 sudo pacman -S --needed base-devel cmake ninja git python eigen glslang vulkan-headers \
 	vulkan-icd-loader libusb hidapi libdrm mesa wayland wayland-protocols libx11 libxcb \
-	libxrandr libbsd sdl2
+	libxrandr libbsd sdl2 ceres-solver nlohmann-json zlib glfw freetype2
 ```
 
 `xr-hardware` lets you use the headset's USB without being root. Plug the headset in again after installing it.
@@ -40,7 +41,7 @@ sudo pacman -S --needed base-devel cmake ninja git python eigen glslang vulkan-h
 Your user needs access to the controllers' dongle. For Valve's and HTC's dongles, install the `steam-devices` package, or
 Steam itself on Arch. For a Doorman dongle, see [OpenHouse](https://github.com/YusufOzmen01/openhouse).
 
-OpenHouse itself comes with the build.
+OpenHouse itself is built along with the driver, for your processor.
 
 ## 3. Build
 

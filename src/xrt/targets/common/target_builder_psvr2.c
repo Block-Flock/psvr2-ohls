@@ -34,6 +34,12 @@
 
 #ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
 #include "steamvr_lh/steamvr_lh_interface.h"
+#include "vive/vive_common.h"
+
+#include <stdlib.h>
+
+#define DOORMAN_VID 0x6767
+#define DOORMAN_PID 0x0727
 #endif
 
 /*
@@ -64,6 +70,7 @@ psvr2_builder(struct xrt_builder *xb)
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 
 #define PSVR2_ERROR(p, ...) U_LOG_IFL_E(p->log_level, __VA_ARGS__)
+#define PSVR2_INFO(p, ...) U_LOG_IFL_I(p->log_level, __VA_ARGS__)
 #define PSVR2_DEBUG(p, ...) U_LOG_IFL_D(p->log_level, __VA_ARGS__)
 
 #ifdef XRT_BUILD_DRIVER_SOLARXR
@@ -204,6 +211,32 @@ psvr2_estimate_system(struct xrt_builder *xb,
 }
 
 #ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+/*!
+ * Is anything plugged in that lighthouse devices can come through? That is Valve's and HTC's dongles, controllers and
+ * trackers, and Doorman, the dongle of OpenHouse. Waiting for controllers takes a while, so it isn't done for nothing.
+ */
+static bool
+has_lighthouse_usb(struct xrt_prober_device **xpdevs, size_t xpdev_count)
+{
+	// OpenHouse plays a recording, there is no hardware.
+	if (getenv("LH_REPLAY") != NULL) {
+		return true;
+	}
+
+	for (size_t i = 0; i < xpdev_count; i++) {
+		const struct xrt_prober_device *dev = xpdevs[i];
+		if (dev == NULL || dev->bus != XRT_BUS_TYPE_USB) {
+			continue;
+		}
+		if (dev->vendor_id == VALVE_VID || dev->vendor_id == HTC_VID ||
+		    (dev->vendor_id == DOORMAN_VID && dev->product_id == DOORMAN_PID)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static void
 aligner_station_updated(void *userdata, const char *serial, const struct xrt_pose *pose, uint32_t channel)
 {
@@ -277,6 +310,15 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		goto unlock_and_fail;
 	}
 
+#ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+	const bool use_lighthouse = steamvr_lh_is_enabled() && has_lighthouse_usb(xpdevs, xpdev_count);
+	if (steamvr_lh_is_enabled() && !use_lighthouse) {
+		PSVR2_INFO(pb, "No lighthouse dongle or controller is plugged in, starting without them");
+		// Nothing to line up with the headset, so leave its cameras as they are. Read when the headset is made.
+		setenv("PSVR2_LIGHTHOUSE_SYNC", "0", 1);
+	}
+#endif
+
 	struct xrt_device *head_xdev = NULL;
 	struct xrt_prober_device *head_xpdev =
 	    u_builder_find_prober_device(xpdevs, xpdev_count, PSVR2_VID, PSVR2_PID, XRT_BUS_TYPE_USB);
@@ -324,7 +366,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 #endif
 
 #ifdef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
-	if (steamvr_lh_is_enabled()) {
+	if (use_lighthouse) {
 		PSVR2_DEBUG(pb, "Lighthouse tracking enabled, attempting to create lighthouse devices");
 		struct xrt_system_devices *lighthouse_xsysd = NULL;
 		align_lighthouse_to_head(head_xdev);
@@ -382,7 +424,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			PSVR2_DEBUG(pb, "Failed to create lighthouse devices (result=%d)", lighthouse_result);
 		}
 	} else {
-		PSVR2_DEBUG(pb, "Lighthouse devices are turned off, or there is no driver for them");
+		PSVR2_DEBUG(pb, "Not using lighthouse devices");
 	}
 #endif
 

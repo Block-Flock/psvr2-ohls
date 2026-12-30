@@ -601,7 +601,7 @@ endif()
 # Descend into the source
 ###
 
-# Install OpenHouse with Monado, only released for x86-64 Linux.
+# Build OpenHouse and install it with Monado. On Linux it is for x86-64 only.
 set(_bundle_openhouse OFF)
 if(XRT_BUILD_DRIVER_PSVR2
    AND XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
@@ -610,9 +610,9 @@ if(XRT_BUILD_DRIVER_PSVR2
 	)
 	set(_bundle_openhouse ON)
 endif()
-option(XRT_BUNDLE_OPENHOUSE "Download OpenHouse and install it with Monado" ${_bundle_openhouse})
+option(XRT_BUNDLE_OPENHOUSE "Build OpenHouse and install it with Monado" ${_bundle_openhouse})
 if(XRT_BUNDLE_OPENHOUSE)
-	include(BundleOpenHouse)
+	include(BuildOpenHouse)
 endif()
 
 add_subdirectory(src)
