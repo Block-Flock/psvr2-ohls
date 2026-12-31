@@ -76,6 +76,10 @@ public:
 
 	virtual ~Device();
 
+	//! Tells the driver that this device is no longer used, only to be called by @ref Context::stop.
+	void
+	deactivate();
+
 	xrt_input *
 	get_input_from_name(std::string_view name);
 
