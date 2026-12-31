@@ -228,6 +228,27 @@ Context::Context(const std::string &steam_install, const std::string &steamvr_in
     : settings(steam_install, steamvr_install, this), resources(level, steamvr_install), log_level(level)
 {}
 
+void
+Context::stop()
+{
+	if (providers.empty()) {
+		return;
+	}
+	// Same order as SteamVR: deactivate the devices, then clean the drivers up.
+	if (hmd != nullptr) {
+		hmd->deactivate();
+	}
+	for (ControllerDevice *dev : controller) {
+		if (dev != nullptr) {
+			dev->deactivate();
+		}
+	}
+	for (vr::IServerTrackedDeviceProvider *const &provider : providers) {
+		provider->Cleanup();
+	}
+	providers.clear();
+}
+
 Context::~Context()
 {
 	for (vr::IServerTrackedDeviceProvider *const &provider : providers)

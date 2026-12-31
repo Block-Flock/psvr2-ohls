@@ -149,6 +149,13 @@ public:
 	       const std::string &steamvr_install,
 	       std::vector<vr::IServerTrackedDeviceProvider *> providers);
 
+	/*!
+	 * Shuts the drivers down, which ends their threads. They call into all devices until then, so this has to be
+	 * done before any device is destroyed. Does nothing if it was already done.
+	 */
+	void
+	stop();
+
 	void
 	run_frame();
 

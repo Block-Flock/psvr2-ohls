@@ -159,3 +159,31 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE)
 		)
 	set_target_properties(openhouse_replay PROPERTIES FOLDER monado_tests)
 endif()
+
+# Shuts the lighthouse driver down while a made up driver keeps updating the devices.
+if(XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE)
+	add_library(steamvr_lh_fake_driver MODULE steamvr_lh_fake_driver.cpp)
+	set_target_properties(
+		steamvr_lh_fake_driver
+		PROPERTIES
+			PREFIX ""
+			OUTPUT_NAME driver_lighthouse
+			LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fake_lighthouse
+			FOLDER monado_tests
+		)
+	target_link_libraries(steamvr_lh_fake_driver PRIVATE xrt-external-openvr Threads::Threads)
+	add_executable(tests_steamvr_lh_shutdown tests_steamvr_lh_shutdown.c)
+	target_link_libraries(
+		tests_steamvr_lh_shutdown PRIVATE xrt-interfaces aux_util aux_os drv_steamvr_lh
+		)
+	target_include_directories(
+		tests_steamvr_lh_shutdown PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers
+		)
+	target_compile_definitions(
+		tests_steamvr_lh_shutdown
+		PRIVATE FAKE_DRIVER_DIR="${CMAKE_CURRENT_BINARY_DIR}/fake_lighthouse"
+		)
+	add_dependencies(tests_steamvr_lh_shutdown steamvr_lh_fake_driver)
+	set_target_properties(tests_steamvr_lh_shutdown PROPERTIES FOLDER monado_tests)
+	add_test(NAME tests_steamvr_lh_shutdown COMMAND tests_steamvr_lh_shutdown)
+endif()

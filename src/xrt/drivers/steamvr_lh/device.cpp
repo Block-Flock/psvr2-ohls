@@ -297,6 +297,15 @@ ControllerDevice::ControllerDevice(vr::PropertyContainerHandle_t handle, const D
 	this->inputs_map["/skeleton/hand/right"] = &hand_tracking_inputs[XRT_HAND_RIGHT];
 }
 
+void
+Device::deactivate()
+{
+	if (debug_get_bool_option_lh_standby_on_exit()) {
+		driver->EnterStandby();
+	}
+	driver->Deactivate();
+}
+
 Device::~Device()
 {
 	m_relation_history_destroy(&relation_hist);
@@ -324,10 +333,8 @@ Device::Device(const DeviceBuilder &builder) : xrt_device({}), ctx(builder.ctx),
 
 	this->xrt_device::destroy = [](xrt_device *xdev) {
 		auto *dev = static_cast<Device *>(xdev);
-		if (debug_get_bool_option_lh_standby_on_exit()) {
-			dev->driver->EnterStandby();
-		}
-		dev->driver->Deactivate();
+		// The driver's threads still update all devices, stop them before the first device is gone.
+		dev->ctx->stop();
 		delete dev;
 	};
 
