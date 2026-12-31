@@ -193,6 +193,17 @@ public:
 		mount_sd = std::clamp(sd, 0.02 / kDeg, MOUNT_SD);
 	}
 
+	//! Forgets the alignment and everything measured. Only the stations stay.
+	void
+	start_over()
+	{
+		usual.clear();
+		mount = {};
+		mount_sd = MOUNT_SD;
+		period = 0;
+		lose(true);
+	}
+
 	double
 	mount_uncertainty() const
 	{
@@ -483,6 +494,7 @@ private:
 	std::deque<Burst> history;
 	double clock = 0, broke = -1e18, since = -1;
 	double mount_sd = MOUNT_SD;
+	double loose = 0; //!< Grows while the search finds nothing.
 	Mat<9> P{}; //!< Of yaw, t, tilt and mount.
 	double last_update = 0;
 	double phase = 0; //!< A time the beat started.
@@ -514,6 +526,16 @@ private:
 	Answer rival;
 	double learned = -1e18;
 
+	/*!
+	 * How far off flashes may be for the search. A well measured headset doesn't make the flashes themselves any
+	 * better: some stations are seen worse than others. So a search that takes long gets the room a new headset has.
+	 */
+	double
+	allowed_sd() const
+	{
+		return std::max(mount_sd, loose);
+	}
+
 	V3
 	seen(const Burst &b, V3 m) const
 	{
@@ -534,6 +556,7 @@ private:
 			first_leads = 0;
 		}
 		since = clock;
+		loose = 0;
 		state = names || offset.size() < 2 ? State::SEARCHING : State::RECOVERING;
 		probation = probation_before = 0;
 		before = now;
@@ -805,7 +828,7 @@ private:
 		for (const Answer &a : found) {
 			std::string first, second;
 			if (a.inliers < 6 || a.inliers < 0.7 * a.used || a.fewest_beats < 2 ||
-			    a.median > 0.35 + 0.5 * mount_sd * kDeg || !order(a.offset, period, first, second)) {
+			    a.median > 0.35 + 0.5 * allowed_sd() * kDeg || !order(a.offset, period, first, second)) {
 				continue;
 			}
 			const double far = std::min(body_penalty(a.s), 100.0);
@@ -866,8 +889,8 @@ private:
 		std::set<std::vector<int>> tried;
 		const size_t most = std::min<size_t>(stations.size() + unplaced, 4);
 		const double unit = period / HALF_REV_US;
-		const double soft = 0.4 / kDeg + 0.5 * mount_sd;
-		const double gate = 0.5 / kDeg + mount_sd;
+		const double soft = 0.4 / kDeg + 0.5 * allowed_sd();
+		const double gate = 0.5 / kDeg + allowed_sd();
 
 		std::vector<std::vector<Group>> layouts;
 		if (named) {
@@ -1010,7 +1033,7 @@ private:
 						const Station &st = stations.at(id);
 						for (int m : groups[g].members) {
 							const double e = norm(residual(a.s, rays[k]));
-							a.cost += loss(e * SIGMA / (SIGMA + 0.3 * mount_sd));
+							a.cost += loss(e * SIGMA / (SIGMA + 0.3 * allowed_sd()));
 							if (e < gate) {
 								es.push_back(e);
 								which.insert(id);
@@ -1236,7 +1259,7 @@ private:
 					continue;
 				}
 				const double e = norm(residual(s, Ray{b.o, seen(b, mount), st->second.p, 1}));
-				cost = std::min(cost, loss(e * SIGMA / (SIGMA + 0.3 * mount_sd)));
+				cost = std::min(cost, loss(e * SIGMA / (SIGMA + 0.3 * allowed_sd())));
 			}
 			sum += cost;
 		}
@@ -1338,7 +1361,7 @@ private:
 			stats.waiting = "for the flashes to repeat";
 			return false;
 		}
-		if (a.median > 0.35 + 0.5 * mount_sd * kDeg || a.yaw_sd > YAW_GATE || a.t_sd > T_GATE) {
+		if (a.median > 0.35 + 0.5 * allowed_sd() * kDeg || a.yaw_sd > YAW_GATE || a.t_sd > T_GATE) {
 			stats.waiting = "for a better view";
 			return false;
 		}
@@ -1353,6 +1376,7 @@ private:
 			return;
 		}
 		const bool named = state == State::RECOVERING && offset.size() >= 2 && t - since < 45;
+		loose = MOUNT_SD * std::clamp((t - since - 8) / 12, 0.0, 1.0);
 		std::vector<Answer> all;
 		if (named) {
 			all = answers(t, period, true);
@@ -1412,6 +1436,7 @@ private:
 		stats.searching_s = t - since;
 		stats.waiting = "";
 		state = State::LOCKED;
+		loose = 0;
 		now = a.s;
 		have = true;
 		period = a.period;

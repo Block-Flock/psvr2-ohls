@@ -15,6 +15,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <sstream>
@@ -66,6 +67,20 @@ public:
 			cam_t[i] = t[i];
 		}
 		load();
+	}
+
+	//! As if this headset and room were new, for when something isn't right.
+	void
+	start_over()
+	{
+		log("lighthouse: starting over, as asked");
+		if (!state_path.empty()) {
+			std::error_code ignored;
+			std::filesystem::remove(state_path, ignored);
+		}
+		engine.start_over();
+		shown_valid = false;
+		jumps_done = engine.jumps;
 	}
 
 	void

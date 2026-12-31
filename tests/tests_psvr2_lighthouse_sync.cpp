@@ -284,6 +284,7 @@ struct Sim
 	bool parked = false;      //!< The headset was put down.
 	double parked_at = 0;
 	V3 misplaced;             //!< How far off the lighthouse driver has the second station.
+	double smear_deg = 0;     //!< How far off the second station's flashes are seen, another way each time.
 	bool still = false;  //!< Nothing is held or worn, all lies about.
 	bool mirror = false; //!< A wall at x = 2.8 m that shows every station again, dimmer.
 	Pose recentre;       //!< From where the stations are to what openhouse says.
@@ -492,7 +493,14 @@ struct Sim
 				const double size = lit(i, eye, t);
 				// A 1.0 station's rotors are not where its flash comes from.
 				const V3 from = light != Light::GEN_2_0 && size == 3 ? V3{0.02, -0.03, 0} : V3{};
-				if (size > 0 && rig.project(c, h.inv() * (stations[i].pose * from), u, v)) {
+				V3 shines = stations[i].pose * from;
+				if (i == 1 && smear_deg > 0) {
+					const V3 d = shines - eye;
+					const V3 side = V3{-d.z, 0, d.x} * (1 / std::hypot(d.x, d.z));
+					const double way = 2.4 * std::floor(t / 4.0); // For a whole flash, mostly.
+					shines += (side * std::cos(way) + V3{0, std::sin(way), 0}) * (norm(d) * smear_deg / kDeg);
+				}
+				if (size > 0 && rig.project(c, h.inv() * shines, u, v)) {
 					spot(u, v, size > 3 ? 17 / norm(stations[i].pose.p - eye) : 2);
 				}
 				V3 image = stations[i].pose.p;
@@ -728,6 +736,58 @@ TEST_CASE("PSVR2 lighthouse sync measures a headset it doesn't know")
 	CHECK(sim.error() < 0.08);
 }
 
+TEST_CASE("PSVR2 lighthouse sync isn't too picky with a headset it knows")
+{
+	// Once a tester's headset was well measured, one station was seen worse, and it never aligned again. Here it
+	// only took long, 86 s instead of 52.
+	Sim sim;
+	sim.stations.pop_back();
+	sim.letters = "bA";
+	sim.run(400);
+	REQUIRE(sim.error() < 0.08);
+	size_t kept = 0;
+	for (const auto &entry : std::filesystem::directory_iterator(sim.dir)) {
+		kept += entry.path().filename().string().rfind("headset-", 0) == 0;
+	}
+	REQUIRE(kept == 1);
+
+	sim.smear_deg = 0.8;
+	sim.t += 100;
+	sim.restart();
+	const double from = sim.t;
+	while (!sim.aligned() && sim.t < from + 70) {
+		sim.run(1);
+	}
+	CAPTURE(sim.t - from, sim.error());
+	CHECK(sim.error() < 0.08);
+}
+
+TEST_CASE("PSVR2 lighthouse sync starts over when asked")
+{
+	Sim sim;
+	sim.run(400);
+	REQUIRE(sim.error() < 0.05);
+	const auto kept = [&] {
+		size_t n = 0;
+		for (const auto &entry : std::filesystem::directory_iterator(sim.dir)) {
+			n += entry.path().filename().string().rfind("headset-", 0) == 0;
+		}
+		return n;
+	};
+	REQUIRE(kept() == 1);
+
+	psvr2_lighthouse_sync_start_over(sim.ls);
+	sim.run(0.1);
+	CHECK_FALSE(sim.aligned());
+	CHECK(kept() == 0);
+	const double from = sim.t;
+	while (!sim.aligned() && sim.t < from + 90) {
+		sim.run(1);
+	}
+	CAPTURE(sim.t - from, sim.error());
+	CHECK(sim.error() < 0.08);
+}
+
 TEST_CASE("PSVR2 lighthouse sync goes along when openhouse measures from somewhere else")
 {
 	Sim sim;
@@ -915,6 +975,8 @@ replay(const std::string &file, psvr2_lighthouse_sync *ls, const std::string &ro
 			char letter = 0;
 			s >> serial >> letter;
 			psvr2_lighthouse_sync_set_station_letter(ls, serial.c_str(), letter);
+		} else if (kind == "A") {
+			psvr2_lighthouse_sync_start_over(ls);
 		} else if (kind == "D") {
 			uint32_t device = 0;
 			int64_t at = 0;
@@ -1019,6 +1081,10 @@ TEST_CASE("Replay a recording from a real headset", "[.][replay]")
 	psvr2_lighthouse_sync_params params = {};
 	params.log_level = U_LOGGING_DEBUG;
 	params.diagnose = true;
+	if (getenv("STATE") != nullptr) { // What was kept from earlier sessions.
+		using Copy = std::filesystem::copy_options;
+		std::filesystem::copy(getenv("STATE"), sim.dir, Copy::overwrite_existing | Copy::recursive);
+	}
 	params.state_dir = sim.dir.c_str();
 	params.openhouse_room_name = sim.room_name.c_str();
 	params.steady_space = getenv("STEADY") != nullptr; // For ones from Windows.

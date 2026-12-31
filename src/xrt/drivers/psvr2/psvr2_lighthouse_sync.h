@@ -135,6 +135,12 @@ void
 psvr2_lighthouse_sync_set_station_letter(struct psvr2_lighthouse_sync *ls, const char *serial, char letter);
 
 /*!
+ * Drops the alignment and what is kept about the headset, and looks for it from scratch.
+ */
+void
+psvr2_lighthouse_sync_start_over(struct psvr2_lighthouse_sync *ls);
+
+/*!
  * Adds the position of a controller or tracker in the raw lighthouse space, at a host time. Ones that are worn or held
  * tell the solver which of two mirrored alignments is right.
  */

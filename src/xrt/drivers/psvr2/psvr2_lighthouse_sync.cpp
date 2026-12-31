@@ -1205,6 +1205,9 @@ struct psvr2_lighthouse_sync
 				block = in_block;
 			}
 		}
+		if (over.exchange(false)) {
+			aligner->start_over();
+		}
 		const double wall = monotonic_s();
 		if (!block.empty()) {
 			M3 R[CAMERA_COUNT];
@@ -1276,6 +1279,7 @@ struct psvr2_lighthouse_sync
 		return true;
 	}
 	bool only_manual = false;
+	std::atomic<bool> over{false}; //!< To start over on the next round.
 
 	psvr2_lighthouse_sync(const psvr2_lighthouse_sync_params &params) : log_level(params.log_level)
 	{
@@ -1356,6 +1360,9 @@ struct psvr2_lighthouse_sync
 	{
 		if (process_timing()) {
 			return;
+		}
+		if (over.exchange(false)) {
+			invalidate_frame(now_s, "starting over, as asked");
 		}
 		maybe_solver_fault();
 		if(lane && last_async_result>=0 && monotonic_s()-last_async_result>.35){late_good=-1;solver_locked=false;}
@@ -2718,6 +2725,14 @@ psvr2_lighthouse_sync_set_station_letter(struct psvr2_lighthouse_sync *ls, const
 		known = order;
 		ls->record("M %s %c\n", serial, order);
 	}
+}
+
+extern "C" void
+psvr2_lighthouse_sync_start_over(struct psvr2_lighthouse_sync *ls)
+{
+	std::lock_guard<std::mutex> lock(ls->in_mutex);
+	ls->over = true;
+	ls->record("A\n");
 }
 
 extern "C" void
