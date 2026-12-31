@@ -61,7 +61,7 @@ Reports are very welcome.
 | 2.0 base stations | experimental, with an older and slower method, simulation only |
 | SlimeVR | yes, used with 21.1.0 in VRChat |
 | PS VR2 Sense controllers | they turn, but don't move through space. Not tried by us |
-| Windows | no. [What to use there](../doc/setup_windows.md) |
+| Windows | no, this is for Envision on Linux. Use [psvr2-lhsync](https://github.com/Block-Flock/psvr2-lhsync/releases/latest) |
 
 Known limits:
 
