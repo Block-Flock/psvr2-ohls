@@ -170,6 +170,7 @@ public:
 					Track n;
 					n.t0 = n.t1 = t;
 					n.f0 = frame;
+					n.camera = c;
 					n.last = d;
 					all.push_back(n);
 				}
@@ -279,6 +280,7 @@ private:
 	struct Track
 	{
 		double t0 = 0, t1 = 0, area = 0;
+		int camera = 0;
 		uint32_t f0 = 0, f1 = 0, seen = 0, n = 0;
 		V3 last, o, d;
 		std::vector<M3> heads;
@@ -312,6 +314,7 @@ private:
 		b.d = k.d * (1.0 / norm(k.d));
 		b.head = k.heads[k.heads.size() / 2];
 		b.area = k.area;
+		b.camera = k.camera;
 		out.push_back(b);
 	}
 
@@ -370,10 +373,16 @@ private:
 			return;
 		}
 		double x, y, z, sd;
+		int i;
 		while (in >> tag) {
 			if (tag == "mount" && in >> x >> y >> z >> sd) {
 				if (std::isfinite(x + y + z + sd) && norm(V3{x, y, z}) < 3 && sd > 0) {
 					engine.set_mount(V3{x, y, z} * (1 / kDeg), std::hypot(sd, 0.1) / kDeg);
+				}
+			} else if (tag == "camera" && in >> i >> x >> y >> z >> sd) {
+				if (i >= 0 && i < Engine::CAMERAS && std::isfinite(x + y + z + sd) &&
+				    norm(V3{x, y, z}) < 3 && sd > 0) {
+					engine.set_camera(i, V3{x, y, z} * (1 / kDeg), std::hypot(sd, 0.05) / kDeg);
 				}
 			} else if (tag == "station" && in >> tag >> x) {
 				if (std::isfinite(x)) {
@@ -390,17 +399,26 @@ private:
 	save()
 	{
 		const double sd = engine.mount_uncertainty() * kDeg;
+		V3 mount;
+		std::array<V3, Engine::CAMERAS> cameras;
+		engine.split_turns(mount, cameras);
 		if (state_path.empty() || engine.stats.explained < 0.7 || engine.stats.error_deg > 0.4 || sd > 0.3 ||
-		    norm(engine.mount) * kDeg > 3 || engine.offset.size() < 2) {
+		    norm(mount) * kDeg > 3 || engine.offset.size() < 2) {
 			return;
 		}
 		const std::string tmp = state_path + ".tmp";
 		{
 			std::ofstream out(tmp);
-			const V3 m = engine.mount * kDeg;
+			const V3 m = mount * kDeg;
 			out << "psvr2-lighthouse 1\nmount " << m.x << ' ' << m.y << ' ' << m.z << ' ' << sd << '\n';
 			for (const auto &[id, at] : engine.offset) {
 				out << "station " << id << ' ' << at << '\n';
+			}
+			// Last, as versions that don't know them stop reading here.
+			for (int i = 0; i < Engine::CAMERAS; i++) {
+				const V3 c = cameras[i] * kDeg;
+				out << "camera " << i << ' ' << c.x << ' ' << c.y << ' ' << c.z << ' '
+				    << engine.camera_uncertainty(i) * kDeg << '\n';
 			}
 			if (!out) {
 				return;

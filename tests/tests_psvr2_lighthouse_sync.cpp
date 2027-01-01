@@ -736,6 +736,27 @@ TEST_CASE("PSVR2 lighthouse sync measures a headset it doesn't know")
 	CHECK(sim.error() < 0.08);
 }
 
+//! Two stations, as with them the cameras' own errors can't be told from where things are without looking for them.
+TEST_CASE("PSVR2 lighthouse sync measures each camera of a headset it doesn't know")
+{
+	Sim sim;
+	sim.stations.resize(2);
+	const V3 off[4] = {{-0.15, -0.05, 0}, {-0.05, -0.3, -0.1}, {0.25, 0.65, 0.35}, {-0.05, -0.4, -0.25}};
+	for (int i = 0; i < 4; i++) {
+		sim.rig.head_cam[i].R = Rig::turn(off[i].x, off[i].y, off[i].z) * sim.rig.head_cam[i].R;
+	}
+	sim.run(100);
+	CAPTURE(sim.error());
+	REQUIRE(sim.error() < 0.06);
+	double worst = 0;
+	for (int i = 0; i < 20; i++) {
+		sim.run(10);
+		worst = std::max(worst, i >= 10 ? sim.error() : 0.0);
+	}
+	CAPTURE(worst);
+	CHECK(worst < 0.03);
+}
+
 TEST_CASE("PSVR2 lighthouse sync isn't too picky with a headset it knows")
 {
 	// Once a tester's headset was well measured, one station was seen worse, and it never aligned again. Here it
