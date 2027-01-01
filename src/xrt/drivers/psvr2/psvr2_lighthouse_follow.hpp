@@ -36,6 +36,15 @@ constexpr double GATE_DEG = 1.5;
 //! Up to this far, those count against the fit. Rooms have many lights, but few right beside a station.
 constexpr double AROUND_DEG = 6.0;
 
+/*
+ * A 2.0 station has no flash, only the two beams of its rotor, which the cameras see leave it some 1.2 cm apart. From a
+ * metre away that is more than all other errors together. This is how far each is from the middle.
+ */
+constexpr double LASER_M = 0.006;
+// What a headset's cameras can be off in the head, all together and each by itself. One was off by 1.4 degrees.
+constexpr double MOUNT_DEG = 1.0;
+constexpr double CAMERA_DEG = 0.4;
+
 // How well the solver's fit is known.
 constexpr double START_YAW_DEG = 1.5;
 constexpr double START_TILT_DEG = 1.0;
@@ -67,7 +76,8 @@ struct Quality
 	int bursts = 0;       //!< One for each camera that saw a light around a station.
 	int stations = 0;     //!< With at least three of those.
 	double share = 0;     //!< Of the bursts that are close to a station.
-	double median_deg = 180; //!< Of those, before the filter knew about them.
+	//! Of those, before the filter knew about them. For 2.0 stations as if their beams came from one place.
+	double median_deg = 180;
 	int times = 0;           //!< How often a station was seen, by any of the cameras.
 	double rhythm = 0;       //!< Share of those that came when they should.
 };
@@ -87,6 +97,36 @@ public:
 		started_ = false;
 	}
 
+	//! For 2.0 stations. Finds out how the cameras sit in the head too, which is kept when it starts again.
+	void
+	set_lasers(bool lasers)
+	{
+		if (lasers == lasers_) {
+			return;
+		}
+		lasers_ = lasers;
+		stop();
+		for (auto &row : P_) {
+			std::fill(std::begin(row), std::end(row), 0.0);
+		}
+		for (V3 &turn : camera_turn_) {
+			turn = V3();
+		}
+		for (int i = POSE; i < STATES && lasers; i++) {
+			for (int j = POSE; j < STATES; j++) {
+				P_[i][j] = (i - j) % 3 != 0 ? 0 : std::pow(MOUNT_DEG / kDeg, 2);
+			}
+			P_[i][i] += std::pow(CAMERA_DEG / kDeg, 2);
+		}
+	}
+
+	//! How much a camera is turned in the head besides what was known, a rotation vector.
+	V3
+	camera_turn(int camera) const
+	{
+		return camera_turn_[camera];
+	}
+
 	//! From raw lighthouse space to the headset's.
 	void
 	start(const M3 &R, V3 t, V3 middle, double t_s)
@@ -98,8 +138,11 @@ public:
 		last_s_ = not_before_s_ = t_s;
 		bursts_.clear();
 		times_.clear();
-		for (auto &row : P_) {
-			std::fill(std::begin(row), std::end(row), 0.0);
+		// What is known about the cameras stays.
+		for (int i = 0; i < STATES; i++) {
+			for (int j = 0; j < STATES; j++) {
+				P_[i][j] = i < POSE || j < POSE ? 0.0 : P_[i][j];
+			}
 		}
 		loosen(START_YAW_DEG, START_TILT_DEG, START_M);
 	}
@@ -140,14 +183,28 @@ public:
 	/*!
 	 * A spot, as a ray in the headset's space.
 	 *
+	 * @param camera Which one saw it.
+	 * @param head   The head in the headset's space.
 	 * @param seen  In how many frames it was, all of which have much the same error.
 	 * @param first Whether it is the first one of those.
 	 */
 	bool
-	add(const std::vector<V3> &stations, double t_s, V3 origin, V3 dir, double seen, bool first)
+	add(const std::vector<V3> &stations,
+	    double t_s,
+	    int camera,
+	    const M3 &head,
+	    V3 origin,
+	    V3 dir,
+	    double seen,
+	    bool first)
 	{
 		if (!started_ || t_s < not_before_s_) {
 			return false;
+		}
+		V3 in_head;
+		if (lasers_) {
+			in_head = lighthouse_fit::exp_so3(camera_turn_[camera]) * (T(head) * dir);
+			dir = head * in_head;
 		}
 		if (t_s > last_s_) {
 			const double dt = std::sqrt(t_s - last_s_);
@@ -172,8 +229,11 @@ public:
 			return false;
 		}
 		const bool near = best < GATE_DEG / kDeg;
+		// How much worse than a flash this is seen.
+		const double worse =
+		    lasers_ ? std::hypot(1.0, LASER_M / std::max(0.2, norm(at - origin)) * kDeg / SPOT_DEG) : 1.0;
 		if (first) {
-			bursts_.push_back({t_s, near ? station : -1, best * kDeg});
+			bursts_.push_back({t_s, near ? station : -1, best * kDeg / worse});
 			if (near) {
 				add_time(station, t_s);
 			}
@@ -193,30 +253,44 @@ public:
 		a = a * (1.0 / norm(a));
 		const V3 b = cross(u, a);
 
-		const double robust = 1.0 + std::pow(best * kDeg / ROBUST_DEG, 2);
-		const double variance = std::pow(SPOT_DEG / kDeg, 2) * std::max(1.0, seen) * robust;
+		const double robust = 1.0 + std::pow(best * kDeg / (ROBUST_DEG * worse), 2);
+		const double variance = std::pow(SPOT_DEG * worse / kDeg, 2) * std::max(1.0, seen) * robust;
 		// One at a time, the second one's error with the first one's correction.
-		double x[6] = {};
+		const int states = lasers_ ? STATES : POSE;
+		const int own = POSE + 3 * camera;
+		double x[STATES] = {};
 		for (const V3 &axis : {a, b}) {
 			const V3 lever = cross(at - pivot, axis);
-			const double H[6] = {lever.x / range, lever.y / range, lever.z / range,
-			                     axis.x / range,  axis.y / range,  axis.z / range};
-			double PH[6] = {};
+			double H[STATES] = {lever.x / range, lever.y / range, lever.z / range,
+			                    axis.x / range,  axis.y / range,  axis.z / range};
+			if (lasers_) {
+				// The station is where it is, but the ray turns.
+				const V3 turn = cross(T(head) * axis, in_head);
+				H[own] = turn.x;
+				H[own + 1] = turn.y;
+				H[own + 2] = turn.z;
+			}
+			double PH[STATES] = {};
 			double S = variance;
 			double e = dot(axis, dir);
-			for (int i = 0; i < 6; i++) {
-				for (int j = 0; j < 6; j++) {
+			for (int i = 0; i < states; i++) {
+				for (int j = 0; j < states; j++) {
 					PH[i] += P_[i][j] * H[j];
 				}
 				S += H[i] * PH[i];
 				e -= H[i] * x[i];
 			}
-			for (int i = 0; i < 6; i++) {
+			for (int i = 0; i < states; i++) {
 				x[i] += PH[i] / S * e;
-				for (int j = 0; j < 6; j++) {
+				for (int j = 0; j < states; j++) {
 					P_[i][j] -= PH[i] * PH[j] / S;
 				}
 			}
+		}
+		for (int i = POSE; i < states; i++) {
+			V3 &turn = camera_turn_[(i - POSE) / 3];
+			double *const axes[3] = {&turn.x, &turn.y, &turn.z};
+			*axes[(i - POSE) % 3] += x[i];
 		}
 		const M3 dR = lighthouse_fit::exp_so3(V3{x[0], x[1], x[2]});
 		t_ = dR * (t_ - pivot) + pivot + V3{x[3], x[4], x[5]};
@@ -334,7 +408,12 @@ private:
 	M3 R_;
 	V3 t_;
 	V3 middle_; //!< Of the stations in their raw space, about which the turns are.
-	double P_[6][6] = {};
+	// The turn, the offset, then the turn of each camera, which is used for 2.0 stations only.
+	static constexpr int POSE = 6;
+	static constexpr int STATES = POSE + 3 * lighthouse_fit::CAMERAS;
+	double P_[STATES][STATES] = {};
+	bool lasers_ = false;
+	V3 camera_turn_[lighthouse_fit::CAMERAS];
 	double last_s_ = 0;
 	double not_before_s_ = -1e18;
 	std::deque<Burst> bursts_;

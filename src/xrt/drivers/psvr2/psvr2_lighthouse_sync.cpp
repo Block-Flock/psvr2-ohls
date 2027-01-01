@@ -104,6 +104,8 @@ constexpr double MATCH_DEG = 1.5;
  */
 constexpr double FLASH_SHARE = 0.75;
 constexpr uint32_t FLASH_FRAMES = 10;
+//! A 2.0 station is never seen in more frames than this in a row, as its rotor is no match for the cameras.
+constexpr uint32_t LASER_FRAMES = 3;
 //! The solver gets the lasers too, a few cm don't matter to it, but only spots that are this big or a flash.
 constexpr int SOLVER_AREA_PX = 110;
 //! Windows and the like. A station would have to be within half a metre.
@@ -124,6 +126,7 @@ constexpr size_t MAX_QUEUED_FRAMES = 600;
  */
 constexpr double TRUST_MEDIAN_DEG = 0.16;
 constexpr int TRUST_BURSTS = 8;
+constexpr int TRUST_LASER_BURSTS = 30; //!< For 2.0 stations, which have no rhythm to go by.
 constexpr double TRUST_SHARE = 0.55; //!< Of the bursts that are near a station.
 constexpr int TRUST_TIMES = 5;
 constexpr double TRUST_RHYTHM = 0.8;
@@ -1815,6 +1818,9 @@ private:
 						if(shadow_recovery)++stats.steady;
 						continue;
 					}
+					if (only_lasers && s.track->seen > LASER_FRAMES) {
+						continue;
+					}
 					// 2.0 stations have no flash, their lasers come from one place.
 					const bool flash = only_lasers || s.track->is_flash();
 					if (!only_lasers) {
@@ -1849,20 +1855,25 @@ private:
 							if(bias.veto_epoch!=prior && proposal_until>=0)
 								stop_recovery(monotonic_s(),Phase::LOCKED);
 						}
-						if(late_track_ready(f,*s.track) &&
-						   late_filter.add(late_station_places,f.t_s,f.head_p+f.head_R*cam.t,
-						                   f.head_R*(cam.R*ray),s.track->seen,!s.track->late_counted)){
+						if (late_track_ready(f, *s.track) &&
+						    late_filter.add(late_station_places, f.t_s, c, f.head_R,
+						                    f.head_p + f.head_R * cam.t,
+						                    f.head_R * (cam.R * ray), s.track->seen,
+						                    !s.track->late_counted)) {
 							s.track->late_counted=true;
 							if(survey_trace)++survey_votes;
 						}
 						if(shadow_recovery && !filter.started())++stats.unstarted;
 						const bool first=!s.track->counted;
-						if ((!chart_mode() || chart_cut<=-1e17 || s.track->first_s>chart_cut) &&
-						    filter.add(station_places, f.t_s, f.head_p + f.head_R * cam.t,
-						               f.head_R * (cam.R * ray), s.track->seen, first)) {
+						if ((!chart_mode() || chart_cut <= -1e17 ||
+						     s.track->first_s > chart_cut) &&
+						    filter.add(station_places, f.t_s, c, f.head_R,
+						               f.head_p + f.head_R * cam.t, f.head_R * (cam.R * ray),
+						               s.track->seen, first)) {
 							if(shadow_recovery && first)++stats.first;
 							s.track->counted = true;
-						}else if(shadow_recovery)++stats.add_false;
+						} else if (shadow_recovery)
+							++stats.add_false;
 					}
 					if (diagnose) {
 						sightings.push_back({f.t_s, c, ray, f.head_R, f.head_p, f.head_w, f.head_v, -1,
@@ -1986,7 +1997,12 @@ private:
 				changed_keys |= next != (int)remap.size();
 				remap.push_back(next);
 			}
-			if (mode_changed) { filter.stop(); trusted = pending_fit = false; good_since_s = now_s; }
+			if (mode_changed) {
+				filter.set_lasers(only_lasers);
+				filter.stop();
+				trusted = pending_fit = false;
+				good_since_s = now_s;
+			}
 			if (changed_keys) {
 				filter.remap(remap);
 				if (!is_good(filter.quality(now_s))) {
@@ -2091,6 +2107,18 @@ private:
 			         q.rhythm * 100, q.times,
 			         std::atan2(R.m[0][2] - R.m[2][0], R.m[0][0] + R.m[2][2]) * kDeg, TiltDeg(R), filter.t().x,
 			         filter.t().y, filter.t().z);
+			if (only_lasers && filter.started()) {
+				std::string turns;
+				for (int c = 0; c < CAMERA_COUNT; c++) {
+					const V3 turn = filter.camera_turn(c) * kDeg;
+					char buf[64];
+					snprintf(buf, sizeof(buf), "; %.2f %.2f %.2f", turn.x, turn.y, turn.z);
+					turns += buf;
+				}
+				LS_DEBUG(this,
+				         "Lighthouse sync: known within %.2f deg and %.1f cm; cameras turned, deg%s",
+				         filter.yaw_sd_deg(), filter.offset_sd_m() * 100, turns.c_str());
+			}
 		}
 	}
 
@@ -2377,8 +2405,8 @@ private:
 	bool
 	is_good(const lighthouse_follow::Quality &q) const
 	{
-		return q.stations >= 2 && q.bursts >= TRUST_BURSTS && q.share >= TRUST_SHARE &&
-		       q.median_deg < TRUST_MEDIAN_DEG &&
+		return q.stations >= 2 && q.bursts >= (only_lasers ? TRUST_LASER_BURSTS : TRUST_BURSTS) &&
+		       q.share >= TRUST_SHARE && q.median_deg < TRUST_MEDIAN_DEG &&
 		       (only_lasers || (q.times >= TRUST_TIMES && q.rhythm >= TRUST_RHYTHM));
 	}
 

@@ -41,6 +41,7 @@ struct Burst
 	V3 o, d;       //!< Camera and direction to the light, headset space.
 	M3 head;       //!< Head at the middle of it.
 	double area = 1; //!< Largest it got, pixels.
+	int camera = 0;  //!< That saw it.
 
 	double
 	mid() const
@@ -166,6 +167,8 @@ public:
 		const char *waiting = "for flashes";
 	} stats;
 
+	static constexpr int CAMERAS = 4;
+
 	//! Exposure of the LED detector, which is what decides how long a flash is seen.
 	double exposure_us = 1000;
 	bool exposure_known = false; //!< Else it's learned from how long lights that keep the beat are seen.
@@ -176,6 +179,11 @@ public:
 	Solution now;                             //!< Only means something once have is set.
 	bool have = false;
 	V3 mount;                                 //!< Found error of the cameras in the head, rotation vector.
+	/*!
+	 * What each camera is turned besides that. Headsets differ by up to a degree in it, which from one spot looks
+	 * just like the hands being some centimetres off.
+	 */
+	std::array<V3, CAMERAS> camera_turn = {};
 	double period = 0;                        //!< Beat, 0 if not known yet.
 	std::map<std::string, double> offset;     //!< When in the beat each station flashes.
 
@@ -193,6 +201,20 @@ public:
 		mount_sd = std::clamp(sd, 0.02 / kDeg, MOUNT_SD);
 	}
 
+	//! The same of one camera.
+	void
+	set_camera(int i, V3 v, double sd)
+	{
+		camera_turn[i] = v;
+		camera_sd[i] = std::clamp(sd, 0.02 / kDeg, CAMERA_SD);
+	}
+
+	double
+	camera_uncertainty(int i) const
+	{
+		return camera_sd[i];
+	}
+
 	//! Forgets the alignment and everything measured. Only the stations stay.
 	void
 	start_over()
@@ -200,6 +222,8 @@ public:
 		usual.clear();
 		mount = {};
 		mount_sd = MOUNT_SD;
+		camera_turn = {};
+		camera_sd.fill(CAMERA_SD);
 		period = 0;
 		lose(true);
 	}
@@ -207,7 +231,22 @@ public:
 	double
 	mount_uncertainty() const
 	{
-		return have ? std::sqrt(std::max({P[6][6], P[7][7], P[8][8]})) : mount_sd;
+		return mount_sd;
+	}
+
+	//! Puts what all cameras have in common into the mount, which changes nothing else.
+	void
+	split_turns(V3 &shared, std::array<V3, CAMERAS> &own) const
+	{
+		V3 mean;
+		for (const V3 &c : camera_turn) {
+			mean += c * (1.0 / CAMERAS);
+		}
+		const std::array<V3, CAMERAS> all = camera_turn;
+		shared = mount + mean;
+		for (int i = 0; i < CAMERAS; i++) {
+			own[i] = all[i] - mean;
+		}
 	}
 
 	void
@@ -476,7 +515,11 @@ private:
 	static constexpr double KEEP_S = 60;
 	static constexpr double SEARCH_S = 60;
 	static constexpr double MOUNT_SD = 1.0 / kDeg;
+	//! Of each camera besides the mount.
+	static constexpr double CAMERA_SD = 0.4 / kDeg;
 	static constexpr double TILT_SD = 0.4 / kDeg;
+	//! Yaw, t, tilt, mount, then the turn of each camera.
+	static constexpr int STATES = 9 + 3 * CAMERAS;
 	static constexpr double SIGMA = 0.2 / kDeg;
 	//! How well openhouse knows where a station is, which matters more from close by.
 	static constexpr double STATION_SD_M = 0.008;
@@ -495,7 +538,8 @@ private:
 	double clock = 0, broke = -1e18, since = -1;
 	double mount_sd = MOUNT_SD;
 	double loose = 0; //!< Grows while the search finds nothing.
-	Mat<9> P{}; //!< Of yaw, t, tilt and mount.
+	std::array<double, CAMERAS> camera_sd = {CAMERA_SD, CAMERA_SD, CAMERA_SD, CAMERA_SD};
+	Mat<STATES> P{};
 	double last_update = 0;
 	double phase = 0; //!< A time the beat started.
 	int probation = 0, probation_before = 0;
@@ -539,7 +583,13 @@ private:
 	V3
 	seen(const Burst &b, V3 m) const
 	{
-		return b.head * (exp_so3(m) * (T(b.head) * b.d));
+		return seen(b, m, camera_turn[b.camera]);
+	}
+
+	V3
+	seen(const Burst &b, V3 m, V3 camera) const
+	{
+		return b.head * (exp_so3(m) * (exp_so3(camera) * (T(b.head) * b.d)));
 	}
 
 	void
@@ -1451,7 +1501,15 @@ private:
 		beat_var[0][1] = beat_var[1][0] = 0;
 		// The filter wants the latest beat, the answer has the oldest.
 		phase += period * std::floor((t - phase) / period);
-		P = a.P;
+		split_turns(mount, camera_turn);
+		P = {};
+		for (int i = 0; i < STATES; i++) {
+			for (int j = 0; j < STATES; j++) {
+				P[i][j] = i < 9 && j < 9 ? a.P[i][j]
+				          : i == j       ? camera_sd[(i - 9) / 3] * camera_sd[(i - 9) / 3]
+				                         : 0;
+			}
+		}
 		last_update = t;
 	}
 
@@ -1613,11 +1671,11 @@ private:
 	{
 		const double near = STATION_SD_M / norm(now * st.p - b.o);
 		double sum = 0;
-		V3 J[9];
-		derivatives(b, st, J);
+		V3 J[STATES];
+		all_derivatives(b, st, J);
 		for (int k = 0; k < 3; k++) {
-			for (int i = 0; i < 9; i++) {
-				for (int j = 0; j < 9; j++) {
+			for (int i = 0; i < STATES; i++) {
+				for (int j = 0; j < STATES; j++) {
 					sum += J[i][k] * P[i][j] * J[j][k];
 				}
 			}
@@ -1633,9 +1691,19 @@ private:
 	}
 
 	void
-	derivatives(const Burst &b, const Station &st, V3 J[9]) const
+	all_derivatives(const Burst &b, const Station &st, V3 J[STATES]) const
 	{
 		derivatives(b, st, now, J);
+		const V3 d = seen(b, mount);
+		for (int i = 9; i < STATES; i++) {
+			J[i] = {};
+			if ((i - 9) / 3 == b.camera) {
+				const double h = 1e-5;
+				V3 c = camera_turn[b.camera];
+				c[(i - 9) % 3] += h;
+				J[i] = (d - seen(b, mount, c)) * (1 / h);
+			}
+		}
 	}
 
 	void
@@ -1713,8 +1781,8 @@ private:
 		}
 
 		const V3 e = predict(b, st, now, mount);
-		V3 J[9];
-		derivatives(b, st, J);
+		V3 J[STATES];
+		all_derivatives(b, st, J);
 		// Two directions across the line of sight.
 		const V3 d = seen(b, mount);
 		V3 a = cross(d, std::fabs(d.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0});
@@ -1727,28 +1795,65 @@ private:
 		}
 		const double loose = (1 + dot(e, e) / (0.6 / kDeg * 0.6 / kDeg)) * std::max(1.0, alike / 2.0);
 		for (const V3 &dir : across) {
-			double H[9], PH[9], S = (SIGMA * SIGMA + near * near) * loose;
-			for (int i = 0; i < 9; i++) {
+			double H[STATES], PH[STATES], S = (SIGMA * SIGMA + near * near) * loose;
+			for (int i = 0; i < STATES; i++) {
 				H[i] = dot(J[i], dir);
 			}
-			for (int i = 0; i < 9; i++) {
+			for (int i = 0; i < STATES; i++) {
 				PH[i] = 0;
-				for (int j = 0; j < 9; j++) {
+				for (int j = 0; j < STATES; j++) {
 					PH[i] += P[i][j] * H[j];
 				}
 			}
-			for (int i = 0; i < 9; i++) {
+			for (int i = 0; i < STATES; i++) {
 				S += H[i] * PH[i];
 			}
 			const double r = -dot(predict(b, st, now, mount), dir);
-			for (int i = 0; i < 9; i++) {
-				nudge(now, mount, i, PH[i] / S * r);
-				for (int j = 0; j < 9; j++) {
+			for (int i = 0; i < STATES; i++) {
+				if (i < 9) {
+					nudge(now, mount, i, PH[i] / S * r);
+				} else {
+					camera_turn[(i - 9) / 3][(i - 9) % 3] += PH[i] / S * r;
+				}
+				for (int j = 0; j < STATES; j++) {
 					P[i][j] -= PH[i] * PH[j] / S;
 				}
 			}
 		}
-		mount_sd = std::clamp(std::sqrt(std::max({P[6][6], P[7][7], P[8][8]})), 0.02 / kDeg, MOUNT_SD);
+		// The turn that all cameras share can be told from the lean of the spaces, its part in each can't.
+		double shared = 0;
+		std::array<double, CAMERAS> own = {};
+		for (int axis = 0; axis < 3; axis++) {
+			double w[STATES] = {};
+			w[6 + axis] = 1;
+			for (int c = 0; c < CAMERAS; c++) {
+				w[9 + 3 * c + axis] = 1.0 / CAMERAS;
+			}
+			shared = std::max(shared, variance(w));
+			for (int c = 0; c < CAMERAS; c++) {
+				double v[STATES] = {};
+				for (int o = 0; o < CAMERAS; o++) {
+					v[9 + 3 * o + axis] = (o == c) - 1.0 / CAMERAS;
+				}
+				own[c] = std::max(own[c], variance(v));
+			}
+		}
+		mount_sd = std::clamp(std::sqrt(shared), 0.02 / kDeg, MOUNT_SD);
+		for (int c = 0; c < CAMERAS; c++) {
+			camera_sd[c] = std::clamp(std::sqrt(own[c]), 0.02 / kDeg, CAMERA_SD);
+		}
+	}
+
+	double
+	variance(const double (&w)[STATES]) const
+	{
+		double sum = 0;
+		for (int i = 0; i < STATES; i++) {
+			for (int j = 0; w[i] != 0 && j < STATES; j++) {
+				sum += w[i] * P[i][j] * w[j];
+			}
+		}
+		return std::max(sum, 0.0);
 	}
 
 	static void

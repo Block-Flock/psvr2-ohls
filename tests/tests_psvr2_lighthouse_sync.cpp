@@ -285,6 +285,7 @@ struct Sim
 	double parked_at = 0;
 	V3 misplaced;             //!< How far off the lighthouse driver has the second station.
 	double smear_deg = 0;     //!< How far off the second station's flashes are seen, another way each time.
+	int hidden = -1;          //!< A station that isn't seen.
 	bool still = false;  //!< Nothing is held or worn, all lies about.
 	bool mirror = false; //!< A wall at x = 2.8 m that shows every station again, dimmer.
 	Pose recentre;       //!< From where the stations are to what openhouse says.
@@ -371,11 +372,12 @@ struct Sim
 
 		if (light == Light::GEN_2_0) {
 			const double period = (959000 - 2000 * (double)index) / 48e6;
-			for (double angle : {az - 0.6 * el - 1.05, az + 0.6 * el + 1.05}) {
+			for (int beam = 0; beam < 2; beam++) {
+				const double angle = beam == 0 ? az - 0.6 * el - 1.05 : az + 0.6 * el + 1.05;
 				double at = std::fmod((angle / (2 * kPi) + 1) * period + 0.003 * index - from, period);
 				at += at < 0 ? period : 0;
 				if (at < exposure_s) {
-					return 3;
+					return 3 + beam;
 				}
 			}
 			return 0;
@@ -490,9 +492,12 @@ struct Sim
 			double u, v;
 			const V3 eye = h * rig.head_cam[c].p;
 			for (size_t i = 0; i < stations.size() && light != Light::OFF; i++) {
-				const double size = lit(i, eye, t);
+				const double size = (int)i == hidden ? 0 : lit(i, eye, t);
 				// A 1.0 station's rotors are not where its flash comes from.
-				const V3 from = light != Light::GEN_2_0 && size == 3 ? V3{0.02, -0.03, 0} : V3{};
+				V3 from = size == 3 ? V3{0.02, -0.03, 0} : V3{};
+				if (light == Light::GEN_2_0) { // As measured from a tester's.
+					from = size == 3 ? V3{0.005, -0.0035, 0} : V3{-0.005, 0.0035, 0};
+				}
 				V3 shines = stations[i].pose * from;
 				if (i == 1 && smear_deg > 0) {
 					const V3 d = shines - eye;
@@ -501,11 +506,11 @@ struct Sim
 					shines += (side * std::cos(way) + V3{0, std::sin(way), 0}) * (norm(d) * smear_deg / kDeg);
 				}
 				if (size > 0 && rig.project(c, h.inv() * shines, u, v)) {
-					spot(u, v, size > 3 ? 17 / norm(stations[i].pose.p - eye) : 2);
+					spot(u, v, size > 4 ? 17 / norm(stations[i].pose.p - eye) : 2);
 				}
 				V3 image = stations[i].pose.p;
 				image.x = 2 * 2.8 - image.x;
-				if (mirror && size > 3 && rig.project(c, h.inv() * image, u, v)) {
+				if (mirror && size > 4 && rig.project(c, h.inv() * image, u, v)) {
 					spot(u, v, 9 / norm(image - eye));
 				}
 			}
@@ -736,6 +741,27 @@ TEST_CASE("PSVR2 lighthouse sync measures a headset it doesn't know")
 	CHECK(sim.error() < 0.08);
 }
 
+//! Two stations, as with them the cameras' own errors can't be told from where things are without looking for them.
+TEST_CASE("PSVR2 lighthouse sync measures each camera of a headset it doesn't know")
+{
+	Sim sim;
+	sim.stations.resize(2);
+	const V3 off[4] = {{-0.15, -0.05, 0}, {-0.05, -0.3, -0.1}, {0.25, 0.65, 0.35}, {-0.05, -0.4, -0.25}};
+	for (int i = 0; i < 4; i++) {
+		sim.rig.head_cam[i].R = Rig::turn(off[i].x, off[i].y, off[i].z) * sim.rig.head_cam[i].R;
+	}
+	sim.run(100);
+	CAPTURE(sim.error());
+	REQUIRE(sim.error() < 0.06);
+	double worst = 0;
+	for (int i = 0; i < 20; i++) {
+		sim.run(10);
+		worst = std::max(worst, i >= 10 ? sim.error() : 0.0);
+	}
+	CAPTURE(worst);
+	CHECK(worst < 0.03);
+}
+
 TEST_CASE("PSVR2 lighthouse sync isn't too picky with a headset it knows")
 {
 	// Once a tester's headset was well measured, one station was seen worse, and it never aligned again. Here it
@@ -824,6 +850,56 @@ TEST_CASE("PSVR2 lighthouse sync aligns 2.0 base stations")
 	sim.run(120);
 	CAPTURE(sim.error());
 	CHECK(sim.error() < 0.03);
+}
+
+//! Two stations a metre away, a headset whose cameras sit a degree off, and much else that shines. As a tester had it.
+TEST_CASE("PSVR2 lighthouse sync aligns 2.0 base stations up close with a headset it doesn't know")
+{
+	Sim sim;
+	sim.light = Light::GEN_2_0;
+	sim.clutter = GENERATE(0.3, 4.0);
+	sim.stations = {Sim::station("LHB-0000000A", {-1.0, 2.0, -0.9}), Sim::station("LHB-0000000B", {1.1, 1.7, 0.6})};
+	// Right beside one, and never off for long.
+	sim.lamps.push_back({{1.1, 1.62, 0.55}, 0});
+	const V3 off[4] = {{0.4, -0.05, 1.15}, {0.5, -0.2, 1.15}, {0.95, -0.05, 1.05}, {1.2, -0.2, 0.9}};
+	for (int i = 0; i < 4; i++) {
+		sim.rig.head_cam[i].R = Rig::turn(off[i].x, off[i].y, off[i].z) * sim.rig.head_cam[i].R;
+	}
+	double worst = 0;
+	for (int i = 0; i < 24; i++) {
+		sim.run(10);
+		const double error = sim.error();
+		CHECK((error > 1e8 || error < 0.06));
+		worst = std::max(worst, i >= 12 ? error : 0.0);
+	}
+	CAPTURE(worst);
+	CHECK(worst < 0.03);
+}
+
+TEST_CASE("PSVR2 lighthouse sync does not align 2.0 base stations to other lights")
+{
+	Sim sim;
+	sim.light = Light::GEN_2_0;
+	sim.clutter = 4;
+	std::uniform_real_distribution<double> uniform(0, 1);
+	std::mt19937 rng(GENERATE(101, 103, 107));
+	for (int i = 0; i < 8; i++) {
+		const double at = uniform(rng) * 2 * kPi;
+		const double height = 0.3 + 2.2 * uniform(rng);
+		sim.lamps.push_back({{2.5 * std::cos(at), height, 2.5 * std::sin(at)}, 4 + 20 * uniform(rng)});
+	}
+	sim.stations.pop_back();
+	SECTION("beside base stations") {}
+	SECTION("with one of two out of sight")
+	{
+		// It is said to be there, but isn't.
+		sim.hidden = 1;
+	}
+	for (int i = 0; i < 15; i++) {
+		sim.run(10);
+		const double error = sim.error();
+		CHECK((error > 1e8 || error < 0.06));
+	}
 }
 
 TEST_CASE("PSVR2 lighthouse sync does not align to lamps")
